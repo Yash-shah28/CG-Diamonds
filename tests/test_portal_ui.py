@@ -25,7 +25,7 @@ def test_rates_are_company_rows_and_save_republishes(prepared,monkeypatch):
     row['mode'].setCurrentIndex(1);row['percent'].setValue(12.5);w.save_rate(cid)
     assert w.store.company(cid)['percent']=='12.5'
     assert json.loads(w.store.db.execute('SELECT payload FROM portal_jobs').fetchone()[0])['natural'][0]['PricePerCarat']=='112.50'
-    assert w.clients_table.rowCount()==1;cleanup(w,app)
+    w.navigate(2);assert w.clients_table.rowCount()==1;cleanup(w,app)
 
 def test_new_error_not_suppressed_by_previous_different_error(tmp_path,monkeypatch):
     app=QApplication.instance() or QApplication([]);monkeypatch.setattr(Worker,'start',lambda self:None)

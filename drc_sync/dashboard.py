@@ -5,8 +5,11 @@ import time
 from .responses import queued_acceptance
 
 
+HISTORY_WINDOW_DAYS = 2
+
+
 def history_cutoff():
-    return time.time() - 3 * 24 * 60 * 60
+    return time.time() - HISTORY_WINDOW_DAYS * 24 * 60 * 60
 
 
 def result_label(row):

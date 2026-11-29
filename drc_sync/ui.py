@@ -7,6 +7,7 @@ from PySide6.QtWidgets import (QWidget, QFrame, QLabel, QVBoxLayout, QHBoxLayout
 from PySide6.QtSvg import QSvgRenderer
 import json
 from .brand import brand_pixmap
+from .dashboard import HISTORY_WINDOW_DAYS
 from .rates import WEBSITES, rate_config
 
 
@@ -212,14 +213,14 @@ def build_ui(w):
     layout.addLayout(connections);preview=QHBoxLayout();preview.addStretch();button=QPushButton('Preview inventory');button.setObjectName('quiet');button.clicked.connect(w.preview_payload);preview.addWidget(button);layout.addLayout(preview);layout.addStretch();w.pages.addWidget(config)
     from .portal_ui import api_page
     w.pages.addWidget(api_page(w))
-    rates,layout=page();layout.addWidget(label('Each company receives its own prices. Saving a rate immediately republishes its last validated inventory.','muted'))
+    rates,layout=page();layout.addWidget(label('Each company receives its own prices. Saving a changed rate republishes its last validated inventory.','muted'))
     w.rate_table=QTableWidget(0,5);w.rate_table.setHorizontalHeaderLabels(['Company','Rate change','Percentage (%)','Status','Action'])
     for index,width in enumerate([140,145,170,220,90]):w.rate_table.setColumnWidth(index,width)
     w.rate_table.horizontalHeader().setSectionResizeMode(3,QHeaderView.Stretch);w.rate_table.setMinimumHeight(160);w.rate_table.setSizePolicy(QSizePolicy.Expanding,QSizePolicy.Expanding)
-    w.rate_rows={};rebuild_rate_rows(w);layout.addWidget(w.rate_table,1);layout.addWidget(label('Add a company in API Access to configure its rate. Previous DRC settings remain stored as legacy data.','muted'));w.pages.addWidget(rates)
+    w.rate_rows={};layout.addWidget(w.rate_table,1);layout.addWidget(label('Add a company in API Access to configure its rate. Previous DRC settings remain stored as legacy data.','muted'));w.pages.addWidget(rates)
     history,layout=page();w.history_page=history
     w.auth_audit_note=label("", "muted");w.auth_audit_note.hide();layout.addWidget(w.auth_audit_note)
-    top=QHBoxLayout();caption=label('Inventory and authentication history for the last 3 days','muted');caption.setWordWrap(False);top.addWidget(caption);top.addStretch();w.history_filter=QComboBox();w.history_filter.addItems(['All results','Authentication','Accepted','Missing key','Unknown key','Revoked key','Suspended company','Published to API','Sent via Yahoo Mail','Sent via Gmail','Failure','Awaiting retry','Needs review','Revoked','Suspended','Sent to DRC','Blocked']);w.history_filter.currentIndexChanged.connect(w.refresh);top.addWidget(w.history_filter);layout.addLayout(top)
+    top=QHBoxLayout();caption=label(f'Inventory and authentication history for the last {HISTORY_WINDOW_DAYS} days','muted');caption.setWordWrap(False);top.addWidget(caption);top.addStretch();w.history_filter=QComboBox();w.history_filter.addItems(['All results','Authentication','Accepted','Missing key','Unknown key','Revoked key','Suspended company','Published to API','Sent via Yahoo Mail','Sent via Gmail','Failure','Awaiting retry','Needs review','Revoked','Suspended','Sent to DRC','Blocked']);w.history_filter.currentIndexChanged.connect(w.refresh_history);top.addWidget(w.history_filter);layout.addLayout(top)
     w.history=QTableWidget(0,6);w.history.setHorizontalHeaderLabels(['Date & time','Diamond Type','Status','Results (Diamonds)','Type','Message']);w.history.setEditTriggers(QAbstractItemView.NoEditTriggers);w.history.setSelectionBehavior(QAbstractItemView.SelectRows);w.history.setAlternatingRowColors(True);w.history.setShowGrid(False);w.history.verticalHeader().hide();w.history.verticalHeader().setDefaultSectionSize(44)
     for index,width in enumerate([160,130,140,140,160]):w.history.setColumnWidth(index,width)
     w.history.horizontalHeader().setStretchLastSection(True);w.history.cellDoubleClicked.connect(lambda row,column:w.open_history_response(row));layout.addWidget(w.history,1)
@@ -227,7 +228,7 @@ def build_ui(w):
     from .rapaport_ui import RapaportPage
     w.rapaport_page = RapaportPage(w)
     w.pages.addWidget(w.rapaport_page)
-    configure_table(w.rate_table,88,False);configure_table(w.history,52);w.nav_group.idClicked.connect(w.navigate);w.navigate(0);w.set_sidebar_collapsed(w.store.get('ui.sidebar_collapsed',False),persist=False)
+    configure_table(w.rate_table,88,False);configure_table(w.history,52);w.nav_group.idClicked.connect(w.navigate);w.set_sidebar_collapsed(w.store.get('ui.sidebar_collapsed',False),persist=False)
 
 
 def rebuild_rate_rows(w):

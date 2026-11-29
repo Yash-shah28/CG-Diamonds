@@ -48,22 +48,27 @@ def test_completed_poll_can_be_restarted_and_fetch_reaches_dashboard(tmp_path,mo
     s=PortalStore(tmp_path/'poll.db');cid=s.add_company('DRC','test@example.com',['Natural'],secret_writer=lambda *a:None);s.db.close()
     class Poll(QObject):
         access_updated=Signal(str,object);access_failed=Signal(str,str);audit_updated=Signal(object);finished=Signal()
-        def __init__(self,*a,**kwargs):super().__init__();self.running=False;self.audit_cursor=kwargs.get("audit_cursor")
+        def __init__(self,*a,**kwargs):super().__init__();self.running=False;self.audit_cursor=kwargs.get("audit_cursor");self.fetch_audit=kwargs["fetch_audit"]
         def isRunning(self):return self.running
         def start(self):self.running=True
     monkeypatch.setattr(ui,'ActivityFetchWorker',Poll)
     w=Window(tmp_path/'poll.db')
     try:
         first=w._activity_worker
+        assert not first.fetch_audit
         from test_auth_audit import event
-        first.audit_updated.emit({'entries':[event()], 'next_cursor':'next-page'})
-        assert w.store.db.execute('SELECT count(*) FROM portal_auth_audit').fetchone()[0]==1
         first.access_failed.emit(cid,'Hosting could not be checked')
         w.refresh();assert 'unavailable' in w.dashboard_fetch_info.text()
         first.access_updated.emit(cid,{'client_id':cid,'company_name':'DRC','fetch_count':2,'last_fetched_at':'2026-11-11T10:00:00Z','natural_count':270,'lab_grown_count':0,'total_count':270})
         assert 'DRC' in w.dashboard_fetch_info.text() and '270' in w.dashboard_fetch_info.text()
         first.running=False;first.finished.emit();assert w._activity_worker is None
         QCoreApplication.sendPostedEvents(None,QEvent.DeferredDelete)
+        w.navigate(4)
+        current = w._activity_worker
+        assert current.fetch_audit and current is not first
+        current.audit_updated.emit({'entries':[event()], 'next_cursor':'next-page'})
+        assert w.store.db.execute('SELECT count(*) FROM portal_auth_audit').fetchone()[0]==1
+        current.running=False;current.finished.emit()
         ui.load_older_auth_audits(w);assert w._activity_worker is not first
         assert w._activity_worker.audit_cursor=='next-page'
         second = w._activity_worker
@@ -75,5 +80,5 @@ def test_completed_poll_can_be_restarted_and_fetch_reaches_dashboard(tmp_path,mo
         ui.load_older_auth_audits(w)
         assert w._activity_worker is None
         assert all(expired['request_id'] not in detail for detail in w.history_details)
-        w.refresh();assert '270' in w.dashboard_fetch_info.text()
+        w.navigate(0);assert '270' in w.dashboard_fetch_info.text()
     finally:close(w,app)

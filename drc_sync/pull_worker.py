@@ -223,6 +223,7 @@ class PullWorker(QThread):
                     try:dirty.add(events.get_nowait())
                     except Empty:break
                 force=self.manual;self.manual=False
+                validated = []
                 for p in store.get('profiles',[]):
                     if self.isInterruptionRequested():break
                     if self.paused or not p.get('enabled',True) or not feature_enabled(store, FEATURE_FOR_KIND.get(p['kind'])):continue
@@ -235,12 +236,24 @@ class PullWorker(QThread):
                         if force or signatures.get(name)!=sig:
                             store.cache(p,self.parse_profile(p));signatures[name]=sig
                             store.db.execute("DELETE FROM errors WHERE profile=?", (name,));store.db.commit()
-                            errors=[] if publication_blocked(store) else store.queue_for_kind(p['kind'])
-                            for detail in errors:self.problem.emit(name,detail)
-                            self.changed.emit('Workbook validated: '+path.name)
-                            if p['kind'] == 'Natural':
-                                self.natural_validated.emit(p)
+                            validated.append(p)
                     except Exception as exc:self._report(store,p,exc)
+                if validated and not self.paused and not self.isInterruptionRequested():
+                    if not publication_blocked(store):
+                        kinds = {p['kind'] for p in validated}
+                        try:
+                            for detail in store.queue_for_kinds(kinds, force=force):
+                                self.problem.emit('publication', detail)
+                        except Exception as exc:
+                            store.db.rollback()
+                            for profile in validated:
+                                signatures.pop(profile['id'], None)
+                            self.paused = True
+                            self.problem.emit('storage', 'Could not prepare feeds ('+type(exc).__name__+'). Publishing is paused.')
+                    for profile in validated:
+                        self.changed.emit('Workbook validated: '+Path(profile['path']).name)
+                        if profile['kind'] == 'Natural':
+                            self.natural_validated.emit(profile)
                 if not self.paused and not self.isInterruptionRequested() and not publication_blocked(store):
                     self.pump(store)
                 self.msleep(1000)

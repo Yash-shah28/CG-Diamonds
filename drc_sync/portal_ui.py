@@ -112,20 +112,22 @@ class ActivityFetchWorker(QThread):
     access_failed = Signal(str, str)
     audit_updated = Signal(object)
 
-    def __init__(self, hosting_settings, client_ids, audit_cursor=None):
+    def __init__(self, hosting_settings, client_ids, audit_cursor=None, *, fetch_audit=True):
         super().__init__()
         self.settings = hosting_settings
         self.client_ids = client_ids
         self.audit_cursor = audit_cursor
+        self.fetch_audit = fetch_audit
 
     def run(self):
         try:
             client = portal_client(self.settings, PortalClient)
             try:
-                try:
-                    self.audit_updated.emit(client.auth_audits(self.audit_cursor))
-                except Exception as exc:
-                    self.audit_updated.emit({"error":"Authentication audit unavailable ("+type(exc).__name__+"). Retrying automatically."})
+                if self.fetch_audit:
+                    try:
+                        self.audit_updated.emit(client.auth_audits(self.audit_cursor))
+                    except Exception as exc:
+                        self.audit_updated.emit({"error":"Authentication audit unavailable ("+type(exc).__name__+"). Retrying automatically."})
                 for cid in self.client_ids:
                     if self.isInterruptionRequested():
                         break
@@ -659,7 +661,8 @@ def start_activity_refresh(w, force=False, audit_cursor=None):
         w._access_cache = {}
     import time
     now = time.monotonic()
-    last_run = getattr(w, '_last_activity_refresh', 0)
+    fetch_audit = w.pages.currentWidget() is w.history_page or audit_cursor is not None
+    last_run = getattr(w, '_last_audit_refresh' if fetch_audit else '_last_activity_refresh', 0)
     if not force and (now - last_run < 15):
         return
 
@@ -668,49 +671,41 @@ def start_activity_refresh(w, force=False, audit_cursor=None):
         return
 
     hosting = workspace_hosting_settings(w.store)
-    cids = getattr(w, 'client_ids', [])
-    if not cids and not hosting.get("base_url"):
+    cids = [company['id'] for company in w.store.companies()]
+    if not cids and (not fetch_audit or not hosting.get("base_url")):
         return
 
     w._last_activity_refresh = now
-    worker = ActivityFetchWorker(hosting, cids, audit_cursor=audit_cursor)
+    if fetch_audit:
+        w._last_audit_refresh = now
+    worker = ActivityFetchWorker(hosting, cids if audit_cursor is None else [], audit_cursor=audit_cursor,
+                                 fetch_audit=fetch_audit)
     def on_access_updated(cid, acc):
         try:
             w._access_cache[cid] = acc
             w._activity_errors.pop(cid, None)
             w._activity_checked.add(cid)
-            if hasattr(w, 'client_ids') and cid in w.client_ids and hasattr(w, 'clients_table'):
+            if w.pages.currentIndex() == 2 and cid in getattr(w, 'client_ids', []):
                 row_idx = w.client_ids.index(cid)
                 if row_idx < w.clients_table.rowCount():
                     w.clients_table.setCellWidget(row_idx, _COL_ACTIVITY, _make_activity_cell(acc))
-            if hasattr(w, 'dashboard_fetch_info'):
-                latest_fetch = None
-                latest_ts = ""
-                for _cid, _acc in w._access_cache.items():
-                    if _acc and isinstance(_acc, dict) and _acc.get('last_fetched_at'):
-                        if _acc['last_fetched_at'] > latest_ts:
-                            latest_ts = _acc['last_fetched_at']
-                            latest_fetch = _acc
-                if latest_fetch and latest_fetch.get('fetch_count'):
-                    try: c = w.store.company(latest_fetch.get('client_id'))
-                    except Exception: c = None
-                    cname = latest_fetch.get('company_name') or (c.get('name') if c else 'Client')
-                    f_info = format_access_summary(latest_fetch)
-                    if f_info:
-                        w.dashboard_fetch_info.setText(
-                            f"<b>Company:</b> {cname} &nbsp;•&nbsp; <b>{f_info['header']}</b><br>"
-                            f"<span style='color: #2563eb; font-weight: 600;'>{f_info['diamonds']}</span> &nbsp;•&nbsp; "
-                            f"<span style='color: #64748b;'>IP: {f_info['ip']} ({f_info['agent']})</span>"
-                        )
+            if w.pages.currentIndex() != 2:
+                w._company_rows = None
+            if w.pages.currentWidget() is w.dashboard_page:
+                w.refresh_dashboard_fetch()
         except Exception:
             pass
     def on_access_failed(cid, detail):
         w._activity_errors[cid] = detail
-        if cid in getattr(w, 'client_ids', []):
+        if w.pages.currentIndex() == 2 and cid in getattr(w, 'client_ids', []):
             row = w.client_ids.index(cid)
             cell = _make_activity_cell(w._access_cache.get(cid), error=detail)
             if w._access_cache.get(cid): cell.setToolTip(cell.toolTip()+"\nLatest check failed; showing last confirmed fetch.\n"+detail)
             w.clients_table.setCellWidget(row, _COL_ACTIVITY, cell)
+        else:
+            w._company_rows = None
+        if w.pages.currentWidget() is w.dashboard_page:
+            w.refresh_dashboard_fetch()
     def on_audit_updated(page):
         if isinstance(page,dict) and page.get('error'):
             w.auth_audit_note.setText(page['error']);w.auth_audit_note.show();return
@@ -720,7 +715,8 @@ def start_activity_refresh(w, force=False, audit_cursor=None):
         if audit_cursor or not hasattr(w, '_audit_next_cursor'):
             w._audit_next_cursor = page.get('next_cursor')
             w._audit_oldest_loaded = oldest
-        w.refresh()
+        if w.pages.currentWidget() is w.history_page:
+            w.refresh_history()
     def finished():
         if getattr(w, '_activity_worker', None) is worker:
             w._activity_worker = None
@@ -740,7 +736,11 @@ def start_activity_refresh(w, force=False, audit_cursor=None):
 def refresh_companies(w):
     old_ids=getattr(w,'client_ids',[]);row=w.clients_table.currentRow()
     selected=old_ids[row] if 0<=row<len(old_ids) else None
-    companies=w.store.companies();w.client_ids=[c['id'] for c in companies]
+    companies = w.store.companies()
+    if getattr(w, '_company_rows', None) == companies:
+        return
+    w._company_rows = companies
+    w.client_ids = [company['id'] for company in companies]
     w.clients_table.setRowCount(len(companies))
     if not hasattr(w, '_access_cache'):
         w._access_cache = {}
@@ -768,8 +768,6 @@ def refresh_companies(w):
         w.clients_table.setCellWidget(i,_COL_ACTIONS,_row_actions(w,c['id']))
     if selected in w.client_ids:w.clients_table.selectRow(w.client_ids.index(selected))
     elif companies:w.clients_table.selectRow(0)
-    update_audit_paging(w)
-    start_activity_refresh(w)
 
 
 def update_audit_paging(w):

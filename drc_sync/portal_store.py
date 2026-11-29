@@ -25,12 +25,17 @@ class PortalStore(Store):
         super().__init__(path)
         self.db.executescript('''
         CREATE TABLE IF NOT EXISTS portal_auth_audit(request_id TEXT PRIMARY KEY,created REAL NOT NULL,payload TEXT NOT NULL);
-        CREATE TABLE IF NOT EXISTS portal_cache(kind TEXT PRIMARY KEY,payload TEXT NOT NULL,profile TEXT NOT NULL,updated REAL NOT NULL);
+        CREATE TABLE IF NOT EXISTS portal_cache(kind TEXT PRIMARY KEY,payload TEXT NOT NULL,profile TEXT NOT NULL,updated REAL NOT NULL,records INTEGER);
         CREATE TABLE IF NOT EXISTS portal_companies(id TEXT PRIMARY KEY,name TEXT NOT NULL,email TEXT NOT NULL,kinds TEXT NOT NULL,mode TEXT NOT NULL,percent TEXT NOT NULL,revision INTEGER NOT NULL DEFAULT 0,key_hash TEXT NOT NULL,active INTEGER NOT NULL DEFAULT 1,status TEXT NOT NULL DEFAULT 'Draft',published INTEGER NOT NULL DEFAULT 0,published_at REAL,last_email TEXT NOT NULL DEFAULT 'Not sent');
         CREATE TABLE IF NOT EXISTS portal_jobs(id INTEGER PRIMARY KEY,client_id TEXT NOT NULL,revision INTEGER NOT NULL,action TEXT NOT NULL,payload TEXT,state TEXT NOT NULL,attempts INTEGER NOT NULL DEFAULT 0,due REAL NOT NULL DEFAULT 0,created REAL NOT NULL,detail TEXT NOT NULL DEFAULT '',key_hash TEXT NOT NULL,kinds TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS portal_mail_requests(client_id TEXT PRIMARY KEY,state TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS portal_history(id INTEGER PRIMARY KEY,created REAL NOT NULL,client_id TEXT NOT NULL,name TEXT NOT NULL,event TEXT NOT NULL,state TEXT NOT NULL,records INTEGER NOT NULL DEFAULT 0,detail TEXT NOT NULL);
+        CREATE INDEX IF NOT EXISTS portal_jobs_client_id_idx ON portal_jobs(client_id,id DESC);
+        CREATE INDEX IF NOT EXISTS portal_jobs_state_due_idx ON portal_jobs(state,due);
+        CREATE INDEX IF NOT EXISTS portal_auth_audit_created_idx ON portal_auth_audit(created);
         ''')
+        if 'records' not in {row['name'] for row in self.db.execute('PRAGMA table_info(portal_cache)')}:
+            self.db.execute('ALTER TABLE portal_cache ADD COLUMN records INTEGER')
         self._migrate_pull_feed()
         if recover:
             self.db.execute("UPDATE portal_mail_requests SET state='review' WHERE state='sending'")
@@ -139,9 +144,19 @@ class PortalStore(Store):
 
     def cache(self, profile, payload):
         if not payload.get('diamonds'): raise WorkbookValidationError('Empty inventory cannot replace the last valid feed.')
-        self.db.execute('INSERT OR REPLACE INTO portal_cache VALUES (?,?,?,?)',
-                        (profile['kind'],encode(payload),encode(profile),time.time()))
+        self.db.execute('INSERT OR REPLACE INTO portal_cache(kind,payload,profile,updated,records) VALUES (?,?,?,?,?)',
+                        (profile['kind'],encode(payload),encode(profile),time.time(),len(payload['diamonds'])))
         self.db.commit()
+
+    def inventory_counts(self):
+        rows = self.db.execute("""
+            SELECT kind, CASE
+                WHEN records IS NOT NULL THEN records
+                WHEN json_valid(payload) THEN COALESCE(json_array_length(payload, '$.diamonds'), 0)
+                ELSE 0
+            END AS records FROM portal_cache
+        """)
+        return {row['kind']: row['records'] for row in rows}
 
     def compose(self, company):
         natural = []; lab_grown = []; seen = set()
@@ -188,18 +203,20 @@ class PortalStore(Store):
                              (client_id,revision,action,payload,'pending',time.time(),company['key_hash'],company['kinds']))
         self.db.commit(); return cur.lastrowid
 
-    def queue_for_kind(self, kind):
+    def queue_for_kinds(self, kinds, *, force=False):
         errors = []
         for company in self.companies():
-            if company['active'] and kind in json.loads(company['kinds']):
-                try:self.queue(company['id'],force=True)
-                except ValueError as exc:errors.append(redact_text(str(exc)))
+            if company['active'] and kinds.intersection(json.loads(company['kinds'])):
+                try:
+                    self.queue(company['id'], force=force)
+                except ValueError as exc:
+                    errors.append(redact_text(str(exc)))
         return errors
 
     def set_rate(self, client_id, mode, percent):
         rate_config({'client':{'mode':mode,'percent':percent}},'client')
         self.db.execute('UPDATE portal_companies SET mode=?,percent=? WHERE id=?',(mode,str(percent),client_id));self.db.commit()
-        try: self.queue(client_id,force=True)
+        try: self.queue(client_id)
         except WorkbookValidationError:
             self.db.execute("UPDATE portal_companies SET status='Rate saved - validated inventory needed' WHERE id=?",(client_id,));self.db.commit();raise
 

@@ -1,5 +1,6 @@
 import os,uuid,json
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 os.environ.setdefault('QT_QPA_PLATFORM','offscreen')
 from PySide6.QtWidgets import QApplication
 from drc_sync.portal_store import PortalStore
@@ -41,8 +42,8 @@ def test_history_only_shows_recent_entries_for_every_source(tmp_path, monkeypatc
     from drc_sync import dashboard
 
     reference = datetime.now(timezone.utc).replace(microsecond=0)
-    cutoff = reference - timedelta(days=3)
-    monkeypatch.setattr(dashboard, 'history_cutoff', lambda: cutoff.timestamp())
+    cutoff = reference - timedelta(days=2)
+    monkeypatch.setattr(dashboard, 'time', SimpleNamespace(time=reference.timestamp))
     monkeypatch.setattr(Worker, 'start', lambda self: None)
     monkeypatch.setattr(ui, 'start_activity_refresh', lambda *args, **kwargs: None)
     app = QApplication.instance() or QApplication([])
@@ -67,7 +68,7 @@ def test_history_only_shows_recent_entries_for_every_source(tmp_path, monkeypatc
             'recent': {'company_name': 'Recent fetch', 'fetch_count': 1, 'last_fetched_at': cutoff.isoformat()},
             'expired': {'company_name': 'Expired fetch', 'fetch_count': 1, 'last_fetched_at': before_cutoff.isoformat()},
         }
-        w.refresh()
+        w.navigate(4)
         details = '\n'.join(w.history_details)
         assert all(detail in details for detail in ('inside publication', 'inside validation', 'inside legacy', recent['request_id']))
         assert 'outside' not in details and expired['request_id'] not in details

@@ -30,10 +30,12 @@ def test_dashboard_diamond_cards_and_history_columns(tmp_path, monkeypatch):
     os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
     from PySide6.QtWidgets import QApplication
     from drc_sync.app import Window, Worker
+    from unittest.mock import Mock
     from drc_sync.portal_store import PortalStore
 
     app = QApplication.instance() or QApplication([])
     monkeypatch.setattr(Worker, 'start', lambda self: None)
+    monkeypatch.setattr('drc_sync.portal_ui.start_activity_refresh', lambda *args: None)
 
     db_path = tmp_path / 'test_dash.db'
     ps = PortalStore(db_path)
@@ -44,6 +46,9 @@ def test_dashboard_diamond_cards_and_history_columns(tmp_path, monkeypatch):
              {'diamonds': [{'StockId': 'L1', 'PricePerCarat': 50}]})
     cid = ps.add_company('Test Jewels', 'test@jewels.com', ['Natural'], secret_writer=lambda *a: None)
     ps.history(cid, 'Publish', 'Published to API', 'Published 2 diamonds', 2)
+    ps.db.execute("UPDATE portal_cache SET records=NULL WHERE kind='Lab Grown'")
+    ps.db.commit()
+    ps.db.close()
 
     w = Window(db_path)
     # Check metric values
@@ -58,8 +63,17 @@ def test_dashboard_diamond_cards_and_history_columns(tmp_path, monkeypatch):
     headers = [w.history.horizontalHeaderItem(i).text() for i in range(w.history.columnCount())]
     assert headers == ['Date & time', 'Diamond Type', 'Status', 'Results (Diamonds)', 'Type', 'Message']
 
-    # Check history rows
-    assert w.history.rowCount() >= 1
+    # History and API Access load when selected, independently of dashboard counts.
+    assert w.history.rowCount() == 0 and w.clients_table.rowCount() == 0
+    w.navigate(2)
+    assert w.clients_table.rowCount() == 1 and w.history.rowCount() == 0
+    w.navigate(4)
+    assert w.history.rowCount() == 2
+    show_message = Mock()
+    monkeypatch.setattr(w.tray, 'showMessage', show_message)
+    w.notify_published('Test Jewels')
+    show_message.assert_not_called()
+    assert 'Test Jewels inventory published' in w.status.text()
     # Check Type column
     type_text = w.history.item(0, 4).text()
     assert 'Publish' in type_text and 'Test Jewels' in type_text

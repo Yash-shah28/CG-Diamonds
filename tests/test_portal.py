@@ -50,6 +50,50 @@ def test_changed_connection_does_not_use_stale_cache(prepared):
     s,p=prepared;c=add(s);p[0]['sheet']='Other';s.set('profiles',p)
     with pytest.raises(WorkbookValidationError,match='connection changed'):s.queue(c)
 
+def test_restart_reuses_pending_and_confirmed_feeds_but_publishes_changed_excel(prepared, monkeypatch):
+    from unittest.mock import Mock
+    from openpyxl import load_workbook
+    from drc_sync import pull_worker
+
+    store, profiles = prepared
+    customer = add(store, ['Natural', 'Lab Grown'])
+    dbpath = store.db.execute('PRAGMA database_list').fetchone()[2]
+    monkeypatch.setattr(pull_worker, 'Observer', Mock)
+    monkeypatch.setattr(pull_worker.Stability, 'ready', lambda *args: True)
+    monkeypatch.setattr(PullWorker, 'pump', lambda *args: None)
+
+    def start_workbooks(*, manual=False):
+        worker = PullWorker(dbpath)
+        worker.manual = manual
+        stop = False
+
+        def finish_cycle(milliseconds):
+            nonlocal stop
+            stop = True
+
+        monkeypatch.setattr(worker, 'msleep', finish_cycle)
+        monkeypatch.setattr(worker, 'isInterruptionRequested', lambda: stop)
+        worker.run()
+        return store.company(customer)['revision']
+
+    assert start_workbooks() == 1
+    store.finish_portal(store.pending(), 'failed', 'Offline', retry=True)
+    assert start_workbooks() == 1
+    assert store.db.execute("SELECT attempts FROM portal_jobs").fetchone()[0] == 1
+    assert store.pending() is None
+    job = store.db.execute('SELECT * FROM portal_jobs').fetchone()
+    store.finish_portal(job, 'published', 'Confirmed')
+    assert start_workbooks() == 1
+
+    workbook = load_workbook(profiles[0]['path'])
+    workbook.active['F2'] = 110
+    workbook.save(profiles[0]['path'])
+    workbook.close()
+    assert start_workbooks() == 2
+    assert json.loads(store.pending()['payload'])['natural'][0]['PricePerCarat'] == '110.00'
+    assert start_workbooks(manual=True) == 3
+
+
 def test_price_save_queues_immediately_and_supersedes_only_unsent_snapshots(prepared):
     s,_=prepared;c=add(s);first=s.queue(c);s.set_rate(c,'increase','15')
     jobs=s.db.execute('SELECT * FROM portal_jobs ORDER BY id').fetchall()

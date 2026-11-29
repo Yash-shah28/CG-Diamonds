@@ -11,7 +11,7 @@ from drc_sync.portal_client import HostingError
 from drc_sync.portal_store import PortalStore
 
 
-def test_restore_rebuilds_the_rates_table_and_shows_existing_rapaport_status(tmp_path, monkeypatch):
+def test_restore_loads_rates_on_open_and_shows_existing_rapaport_status(tmp_path, monkeypatch):
     from PySide6.QtWidgets import QApplication
     from drc_sync import portal_secrets
     from drc_sync.app import Window, Worker
@@ -35,7 +35,11 @@ def test_restore_rebuilds_the_rates_table_and_shows_existing_rapaport_status(tmp
         })
         restore_backup(window.store, tmp_path, payload, 1)
         window.reload_workspace_backup()
-        assert window.clients_table.rowCount() == window.rate_table.rowCount() == 1
+        assert window.clients_table.rowCount() == window.rate_table.rowCount() == 0
+        window.navigate(2)
+        assert window.clients_table.rowCount() == 1
+        window.navigate(3)
+        assert window.rate_table.rowCount() == 1
         assert window.store.company(buyer)['name'] == 'Buyer'
         assert window.rapaport_page.last_upload()['id'] == 'example-upload'
     finally:

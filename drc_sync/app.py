@@ -3,6 +3,7 @@ import json
 import os
 import sys
 import time
+from html import escape
 from queue import SimpleQueue, Empty
 from pathlib import Path
 from threading import Thread
@@ -34,6 +35,11 @@ from .backup_worker import BackupWorker
 from .workspace import WorkspaceClient, cloud_workspace, configuration, connection_for, feature_enabled, token_slot
 
 SIGN_IN_AGAIN = 70
+
+
+def display_timestamp(timestamp):
+    return time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(timestamp)) if timestamp is not None else 'None'
+
 
 class Events(FileSystemEventHandler):
     def __init__(self, wake):
@@ -81,8 +87,12 @@ class Window(QMainWindow):
         self.tray.setContextMenu(menu); self.tray.activated.connect(lambda reason: self.open_window() if reason in (QSystemTrayIcon.Trigger, QSystemTrayIcon.DoubleClick) else None)
         self.tray.show()
         self.tray.messageClicked.connect(lambda:self.show_latest_issue())
-        self.timer = QTimer(self); self.timer.timeout.connect(self.refresh); self.timer.start(3000)
-        self.worker.start(); self.refresh()
+        self.timer = QTimer(self)
+        self.timer.timeout.connect(self.refresh_visible_page)
+        self.timer.start(3000)
+        self._rates_need_refresh = True
+        self.navigate(0)
+        self.worker.start()
         self.backup_worker = BackupWorker(dbpath, self)
         self._changing_password = False
         self._session_ending = False
@@ -128,6 +138,7 @@ class Window(QMainWindow):
             button.setChecked(number == index); button.setIcon(nav_icon([0,1,6,2,3,7][number], '#1684e8' if number == index else '#334155'))
         if self.pages.currentWidget() is self.rapaport_page:
             self.rapaport_page.refresh_source()
+        self.refresh()
 
     def set_sidebar_collapsed(self, collapsed, persist=True):
         self.update_button.setToolButtonStyle(Qt.ToolButtonIconOnly if collapsed else Qt.ToolButtonTextBesideIcon)
@@ -146,15 +157,16 @@ class Window(QMainWindow):
             row['dirty'] = True; row['save'].setEnabled(True); row['status'].setText('Not saved'); row['status'].setObjectName('muted')
 
     def rebuild_rates(self):
-        from .ui import rebuild_rate_rows
-        rebuild_rate_rows(self)
+        self._rates_need_refresh = True
+        if self.pages.currentIndex() == 3:
+            self.refresh()
     def save_rate(self, website):
         row=self.rate_rows[website]
         try:
             row['percent'].interpretText()
             self.store.set_rate(website,'increase' if row['mode'].currentIndex() else 'discount',str(row['percent'].value()))
-            row['status'].setText('Saved - publication queued');row['save'].setEnabled(False)
-            self.update_status('Company rate saved; publishing its prepared feed')
+            row['status'].setText('Saved');row['save'].setEnabled(False)
+            self.update_status('Company rate saved')
         except ValueError as exc:QMessageBox.warning(self,'Rate needs attention',redact_text(str(exc)))
         except Exception:QMessageBox.warning(self,'Rate could not be saved','Check local storage and enter a valid percentage.')
         self.refresh()
@@ -182,12 +194,11 @@ class Window(QMainWindow):
         self.refresh()
     def notify_published(self, company):
         self.update_status(company+' inventory published to API. Website import is not confirmed.')
-        self.tray.showMessage('Inventory published',company+' can fetch its latest inventory.',QSystemTrayIcon.Information)
-        self.refresh()
     def open_window(self):
         self.showNormal()
         self.raise_()
         self.activateWindow()
+        self.refresh()
     def notify_sent(self, inventory_kind):
         message = inventory_kind + ' inventory successfully sent to DRC. Push queued successfully.'
         self.update_status(message)
@@ -247,23 +258,103 @@ class Window(QMainWindow):
         job_id=self.history_ids[row]
         if job_id and job_id>0:self.show_response(job_id)
         else:self.show_detail('History details',self.history_details[row])
+    def refresh_visible_page(self):
+        if self.isVisible() and not self.isMinimized():
+            self.refresh()
+
     def refresh(self):
+        from .portal_ui import refresh_companies, start_activity_refresh
+        from .ui import rebuild_rate_rows
+
+        index = self.pages.currentIndex()
+        if index == 0:
+            self.refresh_dashboard()
+        elif index == 1:
+            self.refresh_connections()
+        elif index == 2:
+            refresh_companies(self)
+        elif index == 3 and self._rates_need_refresh:
+            rebuild_rate_rows(self)
+            self._rates_need_refresh = False
+        elif index == 4:
+            self.refresh_history()
+
+        if index in (0, 2, 4):
+            start_activity_refresh(self)
+
+    def refresh_dashboard(self):
+        counts = self.store.inventory_counts()
+        for kind in self.inventory_cards:
+            self.metric_values[kind + ' diamonds'].setText(f"{counts.get(kind, 0):,}")
+        stats = self.store.db.execute("""
+            SELECT COUNT(CASE WHEN state='Published to API' THEN 1 END) AS publications,
+                   COUNT(CASE WHEN state='Needs review' THEN 1 END) +
+                       (SELECT COUNT(*) FROM jobs WHERE state='review') AS review,
+                   MAX(CASE WHEN state='Published to API' THEN created END) AS last_publication,
+                   MAX(CASE WHEN state='Failure' THEN created END) AS last_failure
+            FROM (SELECT state,created FROM portal_history ORDER BY id DESC LIMIT 300)
+        """).fetchone()
+        self.metric_values['Sent to DRC'].setText(str(stats['publications']))
+        self.metric_values['Needs review'].setText(str(stats['review']))
+        latest_validation = self.store.db.execute('SELECT MAX(created) FROM errors').fetchone()[0]
+        latest_legacy_failure = self.store.db.execute(
+            "SELECT MAX(created) FROM jobs WHERE state IN ('failed','retry')").fetchone()[0]
+        last_failure = max((date for date in (stats['last_failure'], latest_validation, latest_legacy_failure)
+                            if date is not None), default=None)
+        self.summary.setText('Last publication: '+display_timestamp(stats['last_publication'])+
+                             '\nLast failure: '+display_timestamp(last_failure)+
+                             '\nWebsite imports are not confirmed by publication. Legacy DRC requests remain read-only.')
+        pending = self.store.db.execute("SELECT COUNT(*) FROM portal_jobs WHERE state IN ('pending','publishing')").fetchone()[0]
+        self.rate_warning.setText(f'{pending} publishing/access operation(s) pending.')
+        self.rate_warning.setVisible(bool(pending))
+        self.refresh_dashboard_fetch()
+
+    def refresh_dashboard_fetch(self):
+        from .portal_ui import format_access_summary
+
+        latest = max((access for access in getattr(self, '_access_cache', {}).values()
+                      if isinstance(access, dict) and access.get('last_fetched_at') and access.get('fetch_count')),
+                     key=lambda access: access['last_fetched_at'], default=None)
+        if latest and (info := format_access_summary(latest)):
+            company = latest.get('company_name')
+            if not company and latest.get('client_id'):
+                row = self.store.db.execute('SELECT name FROM portal_companies WHERE id=?', (latest['client_id'],)).fetchone()
+                company = row['name'] if row else None
+            self.dashboard_fetch_info.setText(
+                f"<b>Company:</b> {escape(str(company or 'Client'))} &nbsp;•&nbsp; <b>{info['header']}</b><br>"
+                f"<span style='color: #2563eb; font-weight: 600;'>{info['diamonds']}</span> &nbsp;•&nbsp; "
+                f"IP: {info['ip']} ({info['agent']})"
+            )
+        elif getattr(self, '_activity_errors', {}):
+            self.dashboard_fetch_info.setText('Fetch status unavailable. Retrying automatically.')
+        elif getattr(self, '_activity_worker', None) and not getattr(self, '_activity_checked', set()):
+            self.dashboard_fetch_info.setText('Checking client API fetch activity...')
+        else:
+            self.dashboard_fetch_info.setText('No client API fetches recorded yet.')
+
+    def refresh_history(self):
         from .dashboard import history_cutoff, history_entries
-        from .portal_ui import refresh_companies, format_access_summary
+        from .portal_ui import update_audit_paging
+
         profiles=self.store.get('profiles',[])
         companies=self.store.companies()
         comp_by_id={c['id']:c for c in companies}
         cutoff = history_cutoff()
 
-        rows=self.store.db.execute("SELECT j.*,r.body AS response_body,r.status AS response_status,r.filename AS response_filename,r.kind AS response_kind FROM jobs j LEFT JOIN responses r ON r.id=(SELECT MAX(id) FROM responses WHERE job_id=j.id) ORDER BY j.id DESC").fetchall()
+        rows = self.store.db.execute("""
+            SELECT j.id,j.profile,j.created,j.filename,j.kind,j.state,j.records,j.detail,
+                   r.body AS response_body,r.status AS response_status,r.filename AS response_filename,r.kind AS response_kind
+            FROM jobs j LEFT JOIN responses r ON r.id=(SELECT MAX(id) FROM responses WHERE job_id=j.id)
+            WHERE j.created >= ? ORDER BY j.id DESC
+        """, (cutoff,))
         entries=history_entries(rows,profiles)
         for e in entries:
             e['diamond_type']='Legacy '+e['kind']
             e['op_type']='Legacy Publish'
-        for error in self.store.db.execute('SELECT * FROM errors ORDER BY id DESC LIMIT 100'):
+        for error in self.store.db.execute('SELECT * FROM errors WHERE created >= ? ORDER BY id DESC LIMIT 100', (cutoff,)):
             p=next((p for p in profiles if p['id']==error['profile']),{})
             entries.append(dict(id=None,created=error['created'],diamond_type=p.get('kind',error['profile']),op_type='Validation Error',records=0,result='Failure',detail=error['detail']))
-        for e in self.store.db.execute('SELECT * FROM portal_history ORDER BY id DESC LIMIT 300'):
+        for e in self.store.db.execute('SELECT * FROM portal_history WHERE created >= ? ORDER BY id DESC LIMIT 300', (cutoff,)):
             c=comp_by_id.get(e['client_id'])
             if c and c.get('kinds'):
                 try:kinds_list=json.loads(c['kinds']);d_type=', '.join(kinds_list)
@@ -304,55 +395,6 @@ class Window(QMainWindow):
 
         entries.sort(key=lambda e:e['created'],reverse=True)
 
-        nat_row=self.store.db.execute("SELECT payload FROM portal_cache WHERE kind='Natural'").fetchone()
-        nat_count=0
-        if nat_row:
-            try:nat_count=len(json.loads(nat_row['payload']).get('diamonds',[]))
-            except Exception:pass
-        lab_row=self.store.db.execute("SELECT payload FROM portal_cache WHERE kind='Lab Grown'").fetchone()
-        lab_count=0
-        if lab_row:
-            try:lab_count=len(json.loads(lab_row['payload']).get('diamonds',[]))
-            except Exception:pass
-
-        if 'Natural diamonds' in self.metric_values:self.metric_values['Natural diamonds'].setText(f"{nat_count:,}" if nat_count else "0")
-        if 'Lab Grown diamonds' in self.metric_values:self.metric_values['Lab Grown diamonds'].setText(f"{lab_count:,}" if lab_count else "0")
-        if 'Sent to DRC' in self.metric_values:self.metric_values['Sent to DRC'].setText(str(sum(e['result']=='Published to API' for e in entries)))
-        if 'Needs review' in self.metric_values:self.metric_values['Needs review'].setText(str(sum(e['result']=='Needs review' for e in entries)))
-        if 'Connected files' in self.metric_values:self.metric_values['Connected files'].setText(str(len(profiles)))
-        if 'Failure' in self.metric_values:self.metric_values['Failure'].setText(str(sum(e['result']=='Failure' for e in entries)))
-
-        latest_fetch=None;latest_ts=""
-        for cid,acc in cache.items():
-            if acc and isinstance(acc,dict) and acc.get('last_fetched_at'):
-                if acc['last_fetched_at']>latest_ts:latest_ts=acc['last_fetched_at'];latest_fetch=acc
-
-        if hasattr(self,'dashboard_fetch_info'):
-            if latest_fetch and latest_fetch.get('fetch_count'):
-                cname=latest_fetch.get('company_name') or comp_by_id.get(latest_fetch.get('client_id'),{}).get('name') or 'Client'
-                f_info=format_access_summary(latest_fetch)
-                if f_info:
-                    self.dashboard_fetch_info.setText(
-                        f"<b>Company:</b> {cname} &nbsp;•&nbsp; <b>{f_info['header']}</b><br>"
-                        f"<span style='color: #2563eb; font-weight: 600;'>{f_info['diamonds']}</span> &nbsp;•&nbsp; "
-                        f"<span style='color: #64748b;'>IP: {f_info['ip']} ({f_info['agent']})</span>"
-                    )
-                else:
-                    self.dashboard_fetch_info.setText("No client API fetches recorded yet.")
-            else:
-                if getattr(self, '_activity_errors', {}):
-                    self.dashboard_fetch_info.setText("Fetch status unavailable. Retrying automatically.")
-                elif getattr(self, 'client_ids', []) and not getattr(self, '_activity_checked', set()):
-                    self.dashboard_fetch_info.setText("Checking client API fetch activity...")
-                else:
-                    self.dashboard_fetch_info.setText("No client API fetches recorded yet.")
-
-        def last(label):
-            e=next((e for e in entries if e['result']==label),None)
-            return time.strftime('%Y-%m-%d %H:%M:%S',time.localtime(e['created'])) if e else 'None'
-        self.summary.setText('Last publication: '+last('Published to API')+'\nLast failure: '+last('Failure')+'\nWebsite imports are not confirmed by publication. Legacy DRC requests remain read-only.')
-        pending=self.store.db.execute("SELECT COUNT(*) FROM portal_jobs WHERE state IN ('pending','publishing')").fetchone()[0]
-        self.rate_warning.setText(str(pending)+' publishing/access operation(s) pending. Check API Access setup if hosting is not ready.');self.rate_warning.setVisible(bool(pending))
         selected = self.history_filter.currentText()
         visible = [
             entry for entry in entries
@@ -362,6 +404,10 @@ class Window(QMainWindow):
             )
         ][:getattr(self, '_history_limit', 300)]
         auth_layout=selected in ('Authentication','Accepted','Missing key','Unknown key','Revoked key','Suspended company')
+        update_audit_paging(self)
+        if getattr(self, '_history_rendered', None) == (auth_layout, visible):
+            return
+        self._history_rendered = (auth_layout, visible)
         if getattr(self,'_history_auth_layout',None)!=auth_layout:
             self._history_auth_layout=auth_layout
             self.history.setHorizontalHeaderLabels(['Date & time','Company','Result','HTTP','Key fingerprint','Request details'] if auth_layout else ['Date & time','Diamond Type','Status','Results (Diamonds)','Type','Message'])
@@ -382,10 +428,11 @@ class Window(QMainWindow):
                 item=QTableWidgetItem('' if column==2 else value);item.setToolTip(value)
                 if column==2:item.setData(Qt.UserRole,value);self.history.setCellWidget(row,column,status_badge(value))
                 self.history.setItem(row,column,item)
+    def refresh_connections(self):
+        profiles = self.store.get('profiles', [])
         for kind,label in self.connection_labels.items():
             p=next((p for p in profiles if p['kind']==kind),None)
             label.setText((p['path']+'\nWorksheet: '+p['sheet']+' - '+str(len(p['mapping']))+' mapped columns - '+('Monitoring enabled' if p.get('enabled',True) else 'Monitoring disabled')) if p else 'No Excel workbook connected')
-        refresh_companies(self)
     def read_profiles(self):
         text = self.editor.toPlainText().strip()
         if not text:
