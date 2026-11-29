@@ -34,6 +34,14 @@ function passes(workspace, feature) {
   if (!workspace.features.includes(feature)) throw new ApiError(403, 'This feature is disabled for your company');
 }
 
+async function saveCredential(db, encryptionKey, workspace, provider, values) {
+  if (!Object.hasOwn(PROVIDERS, provider)) throw new ApiError(400, 'Invalid integration provider');
+  passes(workspace, provider);
+  const encrypted = seal(encryptionKey, workspace.id, provider, credentialsFor(provider, values));
+  await db.query('INSERT INTO owner_credentials(workspace_id,provider,encrypted) VALUES($1,$2,$3) ON CONFLICT(workspace_id,provider) DO UPDATE SET encrypted=EXCLUDED.encrypted',
+    [workspace.id, provider, encrypted]);
+}
+
 function safeProfiles(profiles, workspace) {
   if (!Array.isArray(profiles) || profiles.length > 2) throw new ApiError(400, 'Invalid inventory profiles');
   const unique = new Set();
@@ -150,7 +158,7 @@ async function ownerMigration(pool, workspace, data, encryptionKey, legacy) {
   return { migrated: true };
 }
 
-async function adminCommand(pool, auth, storage, publicKey, data) {
+async function adminCommand(pool, auth, storage, publicKey, encryptionKey, data) {
   const id = data.workspace_id;
   if (data.action === 'create-workspace') return createWorkspace(pool, auth, data);
   if (data.action === 'register-release') {
@@ -176,6 +184,8 @@ async function adminCommand(pool, auth, storage, publicKey, data) {
     if (!selected.rows[0]) throw new ApiError(404, 'Company not found');
     if (data.action === 'set-features') {
       await db.query('UPDATE owner_workspaces SET features=$1 WHERE id=$2', [features(data.features), id]);
+    } else if (data.action === 'set-credential') {
+      await saveCredential(db, encryptionKey, selected.rows[0], data.provider, data.credentials);
     } else if (data.action === 'set-backup') {
       if (typeof data.enabled !== 'boolean') throw new ApiError(400, 'Set whether company backup is enabled');
       await db.query('UPDATE owner_workspaces SET backup_enabled=$1 WHERE id=$2', [data.enabled, id]);
@@ -267,9 +277,13 @@ export function workspaceHandler({ pool, auth, storage, encryptionKey, publicKey
       }
       if (path === '/platform/owner' && method === 'POST') {
         requireAdmin(request.headers.get('authorization'), env.WORKSPACE_ADMIN_TOKEN_SHA256);
-        return out(await adminCommand(pool, auth, storage, publicKey, await input(request)));
+        return out(await adminCommand(pool, auth, storage, publicKey, encryptionKey, await input(request)));
       }
       if (!path.startsWith('/owner/')) throw new ApiError(404, 'Not found');
+      if (path === '/owner/session' && method === 'GET') {
+        await workspaceFor(pool, auth, request.headers, false, true);
+        return out({ active: true });
+      }
       const { workspace, user } = await workspaceFor(pool, auth, request.headers, ['/owner/password', '/owner/sign-out'].includes(path));
       if (path === '/owner/sign-out' && method === 'POST') {
         await auth.api.signOut({ headers: request.headers });
@@ -306,10 +320,7 @@ export function workspaceHandler({ pool, auth, storage, encryptionKey, publicKey
       const credential = path.match(/^\/owner\/credentials\/(hrd|rapaport|email)$/);
       if (credential && method === 'PUT') {
         const provider = credential[1];
-        passes(workspace, provider);
-        const encrypted = seal(encryptionKey, workspace.id, provider, credentialsFor(provider, await input(request, 10000)));
-        await pool.query('INSERT INTO owner_credentials(workspace_id,provider,encrypted) VALUES($1,$2,$3) ON CONFLICT(workspace_id,provider) DO UPDATE SET encrypted=EXCLUDED.encrypted',
-          [workspace.id, provider, encrypted]);
+        await saveCredential(pool, encryptionKey, workspace, provider, await input(request, 10000));
         return out({ saved: true });
       }
       if (path === '/owner/integrations' && method === 'POST') return out(await dispatch(workspace, await input(request)));

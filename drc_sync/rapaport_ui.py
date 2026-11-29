@@ -5,7 +5,7 @@ from pathlib import Path
 
 import httpx
 from PySide6.QtCore import Qt, QThread, QTimer, Slot
-from PySide6.QtWidgets import QCheckBox, QComboBox, QFormLayout, QHBoxLayout, QLineEdit, QMessageBox, QPushButton, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QCheckBox, QComboBox, QFormLayout, QHBoxLayout, QMessageBox, QPushButton, QVBoxLayout, QWidget
 
 from . import portal_secrets
 from .rapaport import RapaportClient, RapaportError, prepare_natural_upload
@@ -62,25 +62,6 @@ class RapaportPage(QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(16)
 
-        credentials_card, credentials_layout = card()
-        credentials_layout.addWidget(label('API credentials', 'cardTitle'))
-        form = QFormLayout()
-        self.client_id = QLineEdit()
-        self.client_secret = QLineEdit()
-        self.client_secret.setEchoMode(QLineEdit.Password)
-        form.addRow('Client ID', self.client_id)
-        form.addRow('Client Secret', self.client_secret)
-        credentials_layout.addLayout(form)
-        credential_actions = QHBoxLayout()
-        self.save_button = QPushButton('Save credentials')
-        self.test_button = QPushButton('Test connection')
-        self.test_button.setObjectName('quiet')
-        credential_actions.addWidget(self.save_button)
-        credential_actions.addWidget(self.test_button)
-        credential_actions.addStretch()
-        credentials_layout.addLayout(credential_actions)
-        layout.addWidget(credentials_card)
-
         inventory_card, inventory_layout = card()
         inventory_layout.addWidget(label('Natural inventory', 'cardTitle'))
         self.source = label('', 'fileInfo')
@@ -103,8 +84,11 @@ class RapaportPage(QWidget):
         self.upload_button = QPushButton('Upload Natural diamonds')
         self.status_button = QPushButton('Check upload status')
         self.status_button.setObjectName('quiet')
+        self.test_button = QPushButton('Test connection')
+        self.test_button.setObjectName('quiet')
         upload_actions.addWidget(self.upload_button)
         upload_actions.addWidget(self.status_button)
+        upload_actions.addWidget(self.test_button)
         upload_actions.addStretch()
         inventory_layout.addLayout(upload_actions)
         self.latest_status = label('', 'muted')
@@ -117,7 +101,6 @@ class RapaportPage(QWidget):
         layout.addWidget(self.notice)
         layout.addStretch()
 
-        self.save_button.clicked.connect(self.save_credentials)
         self.test_button.clicked.connect(self.test_connection)
         self.upload_button.clicked.connect(self.prepare_upload)
         self.status_button.clicked.connect(self.check_status)
@@ -125,13 +108,9 @@ class RapaportPage(QWidget):
             stored = portal_secrets.get_secret(CREDENTIAL_SLOT)
             if stored:
                 self.credentials = json.loads(stored)
-                self.client_id.setText(self.credentials['client_id'])
-                self.client_secret.setPlaceholderText('Client Secret saved')
         except Exception:
             self.credentials = {}
             self.notice.setText('Could not read Rapaport credentials from Windows Credential Manager.')
-        self.client_id.textChanged.connect(self.update_buttons)
-        self.client_secret.textChanged.connect(self.update_buttons)
         self.upload_mode.currentIndexChanged.connect(self.change_upload_mode)
         self.auto_upload.toggled.connect(self.toggle_auto_upload)
         self.auto_timer = QTimer(self)
@@ -169,8 +148,7 @@ class RapaportPage(QWidget):
         workspace = provider_workspace(self.store, 'rapaport')
         if workspace:
             return 'rapaport' in workspace.get('providers', []) and 'rapaport' in workspace.get('features', [])
-        return (bool(self.credentials) and self.client_id.text().strip() == self.credentials['client_id']
-                and not self.client_secret.text())
+        return bool(self.credentials.get('client_id') and self.credentials.get('client_secret'))
 
     def upload_ready(self):
         latest = self.last_upload()
@@ -268,11 +246,6 @@ class RapaportPage(QWidget):
     def update_buttons(self):
         upload = self.last_upload()
         enabled = not self.busy
-        workspace = provider_workspace(self.store, 'rapaport')
-        for widget in (self.client_id, self.client_secret, self.save_button):
-            widget.setEnabled(enabled and not workspace)
-        if workspace:
-            self.client_id.setPlaceholderText('Managed in Owner workspace')
         saved = self.credentials_ready()
         self.test_button.setEnabled(enabled and saved)
         self.auto_upload.setEnabled(saved and bool(self.natural_profile()) and enabled)
@@ -288,34 +261,10 @@ class RapaportPage(QWidget):
                 suffix += '\n' + upload['messages']
             self.latest_status.setText(f"{upload['status']}\nUpload ID {upload['id']}{suffix}")
         else:
-            self.latest_status.setText('No upload recorded for this account.')
+            self.latest_status.setText('No upload recorded for this account.' if saved
+                                       else 'Rapaport setup is pending. Contact your administrator.')
         if enabled and self.pending_dispatch():
             self.latest_status.setText(self.latest_status.text() + '\nPrevious upload result unknown. Check Rapaport Trade Upload History before retrying.')
-
-    def save_credentials(self):
-        client_id = self.client_id.text().strip()
-        secret = self.client_secret.text().strip()
-        if not secret and client_id == self.credentials.get('client_id'):
-            secret = self.credentials.get('client_secret', '')
-        if not client_id or not secret:
-            self.notice.setText('Enter both the Rapaport Client ID and Client Secret.')
-            return
-        credentials = {'client_id': client_id, 'client_secret': secret}
-        try:
-            portal_secrets.put_secret(CREDENTIAL_SLOT, json.dumps(credentials))
-        except Exception:
-            self.notice.setText('Could not save Rapaport credentials in Windows Credential Manager.')
-            return
-        if self.credentials != credentials:
-            self._auto_profile = None
-            self._auto_digest = None
-        self.credentials = credentials
-        self.load_upload_preferences()
-        self.client.clear_token()
-        self.client_secret.clear()
-        self.client_secret.setPlaceholderText('Client Secret saved')
-        self.notice.setText('Rapaport credentials saved.')
-        self.update_buttons()
 
     def _start(self, action, message, operation):
         if self.busy:

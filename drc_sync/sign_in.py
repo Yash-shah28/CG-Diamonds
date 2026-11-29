@@ -13,6 +13,9 @@ from .portal_client import HostingError, clean_base
 from .workspace import WorkspaceClient, configuration, remember_workspace, sign_in_origin, token_slot
 
 
+MIN_PASSWORD_LENGTH = 6
+
+
 SIGN_IN_STYLE = """
 QDialog#signIn { background: #ffffff; }
 QWidget { font-family: 'Segoe UI'; color: #0e1930; font-size: 14px; }
@@ -160,7 +163,7 @@ class OwnerSignIn(QDialog):
         password_layout.setContentsMargins(0, 0, 0, 0)
         password_layout.setSpacing(8)
         password_layout.addWidget(caption('Set your password', 'formHeading'))
-        password_layout.addWidget(caption('Choose at least 12 characters to finish signing in.', 'hint'))
+        password_layout.addWidget(caption(f'Choose at least {MIN_PASSWORD_LENGTH} characters to finish signing in.', 'hint'))
         password_layout.addSpacing(13)
         self.new_password = input_field(password_layout, 'New password', secret=True)
         password_layout.addSpacing(6)
@@ -266,8 +269,8 @@ class OwnerSignIn(QDialog):
         if self.request or not self.pending:
             return
         chosen = self.new_password.text()
-        if len(chosen) < 12:
-            self.message('Use at least 12 characters.', error=True)
+        if len(chosen) < MIN_PASSWORD_LENGTH:
+            self.message(f'Use at least {MIN_PASSWORD_LENGTH} characters.', error=True)
             self.new_password.setFocus()
             return
         if chosen != self.confirm_password.text():

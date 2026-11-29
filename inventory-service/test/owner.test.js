@@ -126,19 +126,25 @@ test('owner login, legacy migration, backup and company-scoped integrations', { 
   const admin = data => call('/platform/owner', { token: 'platform-test-key', data });
   const a = await admin({ action: 'create-workspace', name: 'Company A', slug: 'company-a', login: 'company-a', legacy_import: true, backup_enabled: true, features: ['natural', 'hrd', 'buyer_feeds'] });
   const b = await admin({ action: 'create-workspace', name: 'Company B', slug: 'company-b', login: 'company-b', features: ['natural'] });
-  const password = 'New-local-test-passphrase-074';
+  const password = 'six123';
   async function authenticate(account) {
     const first = await call('/owner/sign-in', { data: { login: account.login, password: account.temporary_password } });
     assert(first.must_change_password);
     await call('/owner/bootstrap', { token: first.token, status: 403 });
+    await call('/owner/password', { token: first.token, status: 400,
+      data: { current_password: account.temporary_password, password: 'short' } });
     const session = await call('/owner/password', { token: first.token, data: { current_password: account.temporary_password, password } });
     await call('/owner/bootstrap', { token: first.token, status: 401 });
     return session.token;
   }
   const ownerA = await authenticate(a), ownerB = await authenticate(b);
   await admin({ action: 'set-features', workspace_id: a.id, features: ['natural', 'hrd', 'buyer_feeds', 'rapaport'] });
-  await call('/owner/credentials/rapaport', { method: 'PUT', token: ownerA,
-    data: { client_id: 'example-rapaport-account', client_secret: 'fixture-provider-secret' } });
+  const credentialCommand = { action: 'set-credential', workspace_id: a.id, provider: 'rapaport',
+    credentials: { client_id: 'example-rapaport-account', client_secret: 'fixture-provider-secret' } };
+  await call('/platform/owner', { token: ownerB, data: credentialCommand, status: 401 });
+  assert.deepEqual(await admin(credentialCommand), { updated: true });
+  assert.deepEqual(await call('/owner/session', { token: ownerA }), { active: true });
+  await call('/owner/session', { token: 'invalid-session', status: 401 });
   const rapaportInfo = await call('/owner/bootstrap', { token: ownerA });
   assert.equal(rapaportInfo.provider_refs.rapaport, hash('example-rapaport-account'));
   assert(!JSON.stringify(rapaportInfo).includes('fixture-provider-secret'));

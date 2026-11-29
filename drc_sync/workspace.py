@@ -220,15 +220,15 @@ def cloud_workspace(store):
 
 def provider_workspace(store, provider):
     info = workspace_context(store)
-    return info if info and (info.get(CLOUD) or provider in info.get('providers', [])) else None
+    return info if info and (info.get(CLOUD) or info.get('legacy_import') is False or provider in info.get('providers', [])) else None
 
 
 def hosting_settings(store):
-    info = cloud_workspace(store)
+    info = workspace_context(store)
     existing = store.get('portal_hosting', {})
     if publication_blocked(store):
         return {**existing, 'backup_replica': True}
-    if info:
+    if info and (info.get(CLOUD) or info.get('legacy_import') is False):
         return {**existing, 'owner_workspace': info}
     return existing
 
@@ -305,14 +305,17 @@ def migration_package(store, features, migration_id):
     return {'migration_id': migration_id, 'profiles': profiles, 'buyers': buyers, 'credentials': credentials}
 
 
-def remember_workspace(store, client, info, *, login=None):
+def remember_workspace(store, client, info, *, login=None, save_session=True):
     previous = configuration(store)
     if previous.get('id') and (previous['id'] != info['id'] or previous['origin'] != client.origin):
         raise HostingError('This local inventory is already linked to a different workspace.', False)
-    portal_secrets.put_secret(token_slot(client.origin), client.token)
+    if save_session:
+        portal_secrets.put_secret(token_slot(client.origin), client.token)
     updated = {**previous, **{field: info[field] for field in ('id', 'name', 'features', 'providers', 'migrated', 'publishing_enabled', 'feed_url')},
                'origin': client.origin, 'backup_enabled': bool(info.get('backup_enabled')),
                'legacy_import': bool(info.get('legacy_import')), 'provider_refs': info.get('provider_refs', {})}
+    if updated['publishing_enabled'] and (updated['migrated'] or not updated['legacy_import']):
+        updated[CLOUD] = True
     if login:
         updated['login'] = login
     if not previous.get('id'):

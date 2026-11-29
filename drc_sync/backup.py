@@ -201,7 +201,7 @@ def sync_backup(store, folder, info):
                         for provider, values in package['credentials'].items():
                             if provider not in info.get('providers', []):
                                 client.call('PUT', '/owner/credentials/' + provider, values)
-                        remember_workspace(store, client, client.bootstrap())
+                        remember_workspace(store, client, client.bootstrap(), save_session=False)
                     store.set(BACKUP_SETTING, {**store.get(BACKUP_SETTING, {}),
                               'provider_setup_saved': True,
                               'status': 'Backup saved. Existing buyer access must be verified before importing it.'})
@@ -211,5 +211,5 @@ def sync_backup(store, folder, info):
                 store.set('owner_workspace', {**latest, 'pending_migration_id': key})
                 package = migration_package(store, info['features'], key)
                 client.call('POST', '/owner/migrate', package)
-                remember_workspace(store, client, client.bootstrap())
+                remember_workspace(store, client, client.bootstrap(), save_session=False)
             return settings_restored

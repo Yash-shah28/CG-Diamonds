@@ -35,12 +35,13 @@ For storage with a lower per-object limit, set `WORKSPACE_BACKUP_MAX_BYTES` to t
 
 ## Provision and privately release
 
-Use a protected operator terminal with `WORKSPACE_PLATFORM_TOKEN` and `WORKSPACE_ORIGIN`. Supply a JSON command file to `node owner/admin.js command.json`. Commands include:
+Use a protected operator terminal with `WORKSPACE_PLATFORM_TOKEN` and `WORKSPACE_ORIGIN`. Pass a JSON command file to `node owner/admin.js command.json`. Pipe commands containing secrets from a protected prompt into `node owner/admin.js --stdin`.
 
 | Action | Additional fields |
 | --- | --- |
 | `create-workspace` | `name`, unique lowercase `slug`, `login`, `features`, `legacy_import`, `backup_enabled` |
 | `set-features` | `workspace_id`, `features` |
+| `set-credential` | `workspace_id`, `provider`, `credentials` |
 | `set-backup` | `workspace_id`, `enabled` |
 | `transfer-backup` | `workspace_id`, `device_id` from the receiving PC’s backup settings |
 | `reset-password` | `workspace_id` |
@@ -49,6 +50,8 @@ Use a protected operator terminal with `WORKSPACE_PLATFORM_TOKEN` and `WORKSPACE
 | `set-publishing` | `workspace_id`, `enabled` |
 
 Feature IDs are `natural`, `lab_grown`, `buyer_feeds`, `hrd`, `rapaport`, and `email`. Set `legacy_import: true` for the verified original owner only. Deliver the generated temporary password privately. The login flow requires its replacement before other workspace actions or the private installer download.
+
+For `set-credential`, use `rapaport` with `client_id` and `client_secret`, `hrd` with `token`, or `email` with `sender` and `password`. Enable the corresponding feature before saving the credential. The owner app reads its updated feature and provider status at sign-in. Private Hosting is configured in the backend through the legacy bridge and the workspace publishing permission.
 
 ### Automatic workspace backup and restore
 
@@ -62,9 +65,9 @@ Older installations check a common public release feed before owner sign-in exis
 
 ## Preserve buyer access during migration
 
-- Back up the Windows SQLite database and run the import from the same Windows account. Sign in when the app opens, then open **Owner workspace** and choose **Import settings from this PC** to move the settings to the backend. Existing buyer IDs, key hashes, rates, scope, and Excel mappings are imported. Credentials available to this Windows account are read for enabled Rapaport, HRD, and Yahoo Mail and encrypted in the backend. Reconnect missing credentials through the owner screen.
+- Back up the Windows SQLite database and use the original Windows account for migration. Enable automatic backup when the company has authorized the transfer. After sign-in, the app backs up its local setup and verifies existing buyer records before importing them. The platform admin can set missing provider credentials with `set-credential`.
 - Keep the public legacy endpoint serving throughout. Compare representative buyer responses using the same URLs and keys. Check inventory types, prices, counts, feedback, and the current revision. If a live buyer is absent from the source PC, use the original owner's database or recover its setup before cutover.
-- After parity checks, stop publishing from any older installation, wait for pending legacy inventory operations to drain, enable workspace publishing for the owner, and select **Use workspace publishing** on the owner’s PC. The bridge publishes via the current backend until the infrastructure move. Confirm a new snapshot arrives on the same buyer URL with the same key. A failed cutover can resume the legacy publisher against its last good snapshot. Keep a copy of the local setup during the pilot.
+- After parity checks, stop publishing from any older installation, wait for pending legacy inventory operations to drain, enable workspace publishing for the owner, and reopen the app on the primary PC to apply the updated access. The bridge publishes via the current backend until the infrastructure move. Confirm a new snapshot arrives on the same buyer URL with the same key. A failed cutover can resume the legacy publisher against its last good snapshot. Keep a copy of the local setup during the pilot.
 
 ## Rehearse the move off Supabase
 

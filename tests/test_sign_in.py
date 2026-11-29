@@ -202,3 +202,69 @@ def test_dashboard_waits_for_login_and_sign_out_returns_to_login(tmp_path, monke
     assert SIGN_IN_AGAIN != 0
     run_authenticated_desktop(app, Instance(), tmp_path / 'main.db', startup=False)
     assert events == ['sign in', 'dashboard', 'sign in']
+
+
+def test_profile_changes_password_and_replaces_the_saved_session(tmp_path, monkeypatch, owner_fixture):
+    from types import SimpleNamespace
+    from PySide6.QtWidgets import QWidget
+    from drc_sync import workspace_ui
+
+    app, vault = owner_fixture
+    slot = token_slot(ORIGIN)
+    vault[slot] = 'previous-session'
+    parent = QWidget()
+    parent.store = SimpleNamespace(get=lambda key, default: {'origin': ORIGIN})
+    attempts = []
+
+    class Client:
+        def __init__(self, origin, token):
+            assert origin == ORIGIN and token == 'previous-session'
+            self.token = token
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            pass
+
+        def change_password(self, current, new):
+            attempts.append((current, new))
+            self.token = 'changed-session'
+
+    monkeypatch.setattr(workspace_ui, 'login_client', Client)
+    dialog = workspace_ui.ChangePasswordDialog(parent)
+    dialog.current.setText('old-password')
+    dialog.new.setText('short')
+    dialog.save()
+    assert dialog.status.text() == 'Use at least 6 characters.'
+    dialog.new.setText('six123')
+    dialog.save()
+    assert dialog.status.text() == 'The passwords do not match.'
+    dialog.confirm.setText('six123')
+    dialog.save()
+    wait_for(lambda: dialog.result() == QDialog.Accepted)
+    assert attempts == [('old-password', 'six123')]
+    assert vault[slot] == 'changed-session'
+    parent.deleteLater()
+    app.processEvents()
+
+
+def test_expired_session_reopens_sign_in_but_an_old_token_cannot_end_a_new_session(tmp_path, monkeypatch, owner_fixture):
+    app, vault = owner_fixture
+    monkeypatch.setattr(Worker, 'start', lambda self: None)
+    monkeypatch.setattr('drc_sync.portal_ui.start_activity_refresh', lambda *args, **kwargs: None)
+    window = Window(tmp_path / 'expired.db')
+    window.backup_timer.stop()
+    window.timer.stop()
+    window.store.set('owner_workspace', {'id': 'company-one', 'origin': ORIGIN})
+    vault[token_slot(ORIGIN)] = 'current-token'
+    attempts = []
+    monkeypatch.setattr(window, 'sign_out_owner', lambda *, revoke: attempts.append(revoke) or True)
+    window.require_owner_sign_in('obsolete-token')
+    assert not attempts
+    window.require_owner_sign_in('current-token')
+    assert attempts == [False] and 'Sign in' in window.sign_in_message
+    window.tray.hide()
+    window.store.db.close()
+    window.deleteLater()
+    app.processEvents()

@@ -61,7 +61,7 @@ class UpdateController(QObject):
         workspace = workspace_context(self.window.store)
         if not workspace:
             if manual:
-                QMessageBox.information(self.window, 'Private updates', 'Sign in from Owner workspace to check your assigned updates.')
+                QMessageBox.information(self.window, 'Private updates', 'Sign in to check your assigned updates.')
             return
         self.window.update_button.setText('Checking for updates…')
         self.window.update_button.setToolTip("Checking the signed release feed and downloading any newer installer.")

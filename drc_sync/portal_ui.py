@@ -3,13 +3,12 @@ import json
 import re
 from PySide6.QtCore import Qt, QSize, QThread, Signal
 from PySide6.QtWidgets import (QWidget,QVBoxLayout,QHBoxLayout,QLabel,QPushButton,QTableWidget,
- QTableWidgetItem,QDialog,QFormLayout,QLineEdit,QCheckBox,QMessageBox,QDialogButtonBox,QHeaderView,QTabWidget,QFrame,QAbstractItemView)
+ QTableWidgetItem,QDialog,QFormLayout,QLineEdit,QCheckBox,QMessageBox,QDialogButtonBox,QHeaderView,QFrame,QAbstractItemView)
 from .portal_client import PortalClient
 from .dialogs import dialog_layout,dialog_buttons
 from .dashboard import history_cutoff
-from .portal_client import DEFAULT_BASE,clean_base
+from .portal_client import DEFAULT_BASE
 from . import portal_secrets
-from .yahoo_mail import MailError, validate_credentials
 from .workspace import cloud_workspace, hosting_settings as workspace_hosting_settings, portal_client
 
 
@@ -140,7 +139,7 @@ class ActivityFetchWorker(QThread):
                 client.close()
         except Exception as exc:
             for cid in self.client_ids:
-                self.access_failed.emit(cid, "Could not check fetch activity ("+type(exc).__name__+"). Check Email & Hosting settings.")
+                self.access_failed.emit(cid, "Could not check fetch activity ("+type(exc).__name__+"). Contact your administrator.")
 
 
 def _feed_status_style(status):
@@ -477,13 +476,6 @@ def api_page(w):
     toolbar.addWidget(title_lbl)
     toolbar.addStretch()
 
-    settings_btn = QPushButton('⚙  Settings')
-    settings_btn.setObjectName('quiet')
-    settings_btn.setFixedHeight(36)
-    settings_btn.setStyleSheet('font-size:13px;padding:0 14px;border-radius:5px;')
-    settings_btn.clicked.connect(lambda: hosting_settings(w))
-    toolbar.addWidget(settings_btn)
-
     create_btn = QPushButton('+ New Feed')
     create_btn.setFixedHeight(36)
     create_btn.setStyleSheet(
@@ -496,7 +488,8 @@ def api_page(w):
     layout.addLayout(toolbar)
 
     # ── status bar ─────────────────────────────────────────────
-    w.api_setup_status = label('Email sender and private hosting status shown here.', 'muted')
+    w.api_setup_status = label('', 'muted')
+    w.api_setup_status.hide()
     layout.addWidget(w.api_setup_status)
 
     # ── table ──────────────────────────────────────────────────
@@ -660,132 +653,6 @@ def revoke(w):
     c=selected_company(w)
     if c and QMessageBox.question(w,'Revoke feed access','Revoke API access for '+c['name']+'? This does not delete its history.')==QMessageBox.Yes:
         w.worker.request('revoke',c['id'])
-
-def hosting_settings(w):
-    if cloud_workspace(w.store):
-        QMessageBox.information(w, 'Owner workspace', 'Manage email and hosting access from Owner workspace.')
-        return
-    d=QDialog(w);d.setWindowTitle('Email & Hosting Settings');d.resize(650,560);layout=dialog_layout(d)
-    tabs=QTabWidget();layout.addWidget(tabs,1)
-    
-    mail_tab = QWidget()
-    mail_layout = QVBoxLayout(mail_tab)
-    mail_layout.setContentsMargins(12, 12, 12, 12)
-    mail_layout.setSpacing(14)
-    info = QLabel('Enter your Yahoo email address and the app password generated in Yahoo Account Security.')
-    info.setWordWrap(True)
-    mail_layout.addWidget(info)
-
-    form = QFormLayout()
-    sender, password = portal_secrets.get_smtp_credentials()
-    sender_input = QLineEdit(sender or '')
-    sender_input.setPlaceholderText('yourname@yahoo.com')
-    password_input = QLineEdit()
-    if password:
-        password_input.setPlaceholderText('App password saved')
-    password_input.setEchoMode(QLineEdit.Password)
-
-    password_row = QHBoxLayout()
-    password_row.addWidget(password_input, 1)
-    show_password = QPushButton('Show')
-    show_password.setCheckable(True)
-    show_password.setObjectName('quiet')
-
-    def toggle_password(visible):
-        password_input.setEchoMode(QLineEdit.Normal if visible else QLineEdit.Password)
-        show_password.setText('Hide' if visible else 'Show')
-
-    show_password.toggled.connect(toggle_password)
-    password_row.addWidget(show_password)
-    form.addRow('Yahoo Email', sender_input)
-    form.addRow('App Password', password_row)
-    mail_layout.addLayout(form)
-
-    buttons = QHBoxLayout()
-    save_smtp = QPushButton('Save App Password')
-    test_smtp = QPushButton('Test Connection')
-    test_smtp.setObjectName('quiet')
-    buttons.addWidget(save_smtp)
-    buttons.addWidget(test_smtp)
-    buttons.addStretch()
-    mail_layout.addLayout(buttons)
-    mail_status = QLabel()
-    mail_status.setWordWrap(True)
-    mail_layout.addWidget(mail_status)
-    mail_layout.addStretch()
-
-    def entered_credentials():
-        email = sender_input.text().strip()
-        entered = password_input.text()
-        if not entered and email.casefold() == (sender or '').casefold():
-            entered = password
-        return validate_credentials(email, entered)
-
-    def save_credentials():
-        try:
-            credentials = entered_credentials()
-            portal_secrets.put_smtp_credentials(*credentials)
-        except MailError as exc:
-            mail_status.setText(str(exc))
-        except Exception:
-            mail_status.setText('Could not save the app password. Check Windows Credential Manager.')
-        else:
-            mail_status.setText('Yahoo Mail app password saved in Windows Credential Manager.')
-
-    def test_credentials():
-        try:
-            email, app_password = entered_credentials()
-        except MailError as exc:
-            mail_status.setText(str(exc))
-            return
-        mail_status.setText('Testing Yahoo Mail login…')
-        w.worker.request('smtp-test', {'sender': email, 'password': app_password})
-
-    save_smtp.clicked.connect(save_credentials)
-    test_smtp.clicked.connect(test_credentials)
-    w.worker.smtp_test_done.connect(mail_status.setText)
-    d.finished.connect(lambda _: w.worker.smtp_test_done.disconnect(mail_status.setText))
-    tabs.addTab(mail_tab, 'Yahoo Sender')
-
-    # Tab 2: Hosting & Vercel Setup
-    host_tab=QWidget();host_layout=QVBoxLayout(host_tab);host_layout.setContentsMargins(12,12,12,12);host_layout.setSpacing(14)
-    h_form=QFormLayout();h_form.setSpacing(12)
-    base=QLineEdit(w.store.get('portal_hosting',{}).get('base_url',DEFAULT_BASE))
-    token=QLineEdit();token.setEchoMode(QLineEdit.Password);token.setPlaceholderText('Leave blank to keep the saved admin credential')
-    h_form.addRow('Hosting origin',base);h_form.addRow('Admin credential',token)
-    admin_hash=QLineEdit();admin_hash.setReadOnly(True);admin_hash.setPlaceholderText('Generate the local admin credential, then copy this hash to Vercel')
-    generate=QPushButton('Generate / show admin hash');generate.setObjectName('quiet')
-    h_form.addRow('Vercel admin hash',admin_hash);h_form.addRow('',generate)
-    host_layout.addLayout(h_form)
-    
-    def generate_admin():
-        try:
-            import secrets,hashlib
-            origin=clean_base(base.text());slot=portal_secrets.hosting_slot(origin);raw=portal_secrets.get_secret(slot)
-            if not raw:
-                raw='cg_admin_'+secrets.token_urlsafe(32);portal_secrets.put_secret(slot,raw)
-            admin_hash.setText(hashlib.sha256(raw.encode()).hexdigest())
-            h_status.setText('Copy this hash into INVENTORY_ADMIN_TOKEN_SHA256 on Vercel.')
-        except Exception:h_status.setText('Could not access Windows Credential Manager.')
-    generate.clicked.connect(generate_admin)
-    
-    h_status=QLabel();h_status.setWordWrap(True);host_layout.addWidget(h_status)
-    save_host_btn=QPushButton('Save & test hosting');host_layout.addWidget(save_host_btn)
-    def save_host():
-        try:
-            origin=clean_base(base.text());secret=token.text().strip()
-            if secret:
-                if not secret.startswith('cg_admin_') or len(secret)<40:raise ValueError('Use the generated cg_admin_ management credential.')
-                portal_secrets.put_secret(portal_secrets.hosting_slot(origin),secret);token.clear()
-            w.store.set('portal_hosting',{'base_url':origin});w.api_url_label.setText(origin+'/api/v1/inventory')
-            w.worker.request('hosting-test');h_status.setText('Checking hosting in the background...')
-        except Exception as exc:h_status.setText(str(exc))
-    save_host_btn.clicked.connect(save_host)
-    host_layout.addStretch()
-    tabs.addTab(host_tab,'Private Hosting')
-    
-    buttons=QDialogButtonBox(QDialogButtonBox.Close);buttons.rejected.connect(d.reject);layout.addWidget(buttons)
-    d.exec()
 
 def start_activity_refresh(w, force=False, audit_cursor=None):
     if not hasattr(w, '_access_cache'):

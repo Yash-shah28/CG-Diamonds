@@ -6,6 +6,8 @@ import { getMigrations } from 'better-auth/db/migration';
 import { ApiError } from '../lib/inventory-service.js';
 import { FEATURES, hash, randomPassword } from './security.js';
 
+const MIN_PASSWORD_LENGTH = 6;
+
 export function ownerAuth(pool, env) {
   const secret = env.WORKSPACE_AUTH_SECRET;
   const baseURL = env.WORKSPACE_ORIGIN;
@@ -13,7 +15,7 @@ export function ownerAuth(pool, env) {
   return betterAuth({
     database: pool, secret, baseURL,
     logger: { disabled: true },
-    emailAndPassword: { enabled: true, autoSignIn: false, minPasswordLength: 12, maxPasswordLength: 128 },
+    emailAndPassword: { enabled: true, autoSignIn: false, minPasswordLength: MIN_PASSWORD_LENGTH, maxPasswordLength: 128 },
     session: { expiresIn: 7 * 86400, updateAge: 86400, cookieCache: { enabled: false } },
     plugins: [username({ maxUsernameLength: 32, usernameValidator: value => /^[a-z0-9][a-z0-9_.-]{2,31}$/.test(value) }), bearer({ requireSignature: true })],
   });
@@ -77,9 +79,9 @@ export async function issueSession(auth, usernameValue, password) {
   }
 }
 
-export async function workspaceFor(pool, auth, headers, allowTemporary = false) {
+export async function workspaceFor(pool, auth, headers, allowTemporary = false, disableRefresh = false) {
   if (!/^Bearer \S+$/.test(headers.get('authorization') || '')) throw new ApiError(401, 'Sign in to your workspace');
-  const session = await auth.api.getSession({ headers });
+  const session = await auth.api.getSession({ headers, query: { disableRefresh } });
   if (!session?.user?.id) throw new ApiError(401, 'Sign in to your workspace');
   const { rows } = await pool.query('SELECT * FROM owner_workspaces WHERE user_id=$1 AND enabled=true', [session.user.id]);
   const workspace = rows[0];
@@ -138,9 +140,9 @@ export async function platformReset(pool, auth, workspaceId) {
 }
 
 export async function changeOwnerPassword(pool, auth, headers, workspace, user, input) {
-  if (typeof input.password !== 'string' || input.password.length < 12 || input.password.length > 128
+  if (typeof input.password !== 'string' || input.password.length < MIN_PASSWORD_LENGTH || input.password.length > 128
       || typeof input.current_password !== 'string' || input.current_password === input.password) {
-    throw new ApiError(400, 'Choose a new password of at least 12 characters');
+    throw new ApiError(400, `Choose a new password of at least ${MIN_PASSWORD_LENGTH} characters`);
   }
   const context = await auth.$context;
   const passwordHash = await context.password.hash(input.password);

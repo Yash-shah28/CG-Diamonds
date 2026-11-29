@@ -90,7 +90,7 @@ class PullWorker(QThread):
             workspace = cloud_workspace(store)
             sender, app_pw = (None, None) if workspace else portal_secrets.get_smtp_credentials()
             if not workspace and (not sender or not app_pw):
-                raise ValueError('Enter your Yahoo email address and app password in Email & Hosting settings before emailing access.')
+                raise ValueError('Email setup is pending. Contact your administrator.')
             self._validate_company(store,c)
             if action=='rotate':store.rotate(value)
             else:store.queue(value)
@@ -163,7 +163,7 @@ class PullWorker(QThread):
             workspace = cloud_workspace(store)
             sender, password = (None, None) if workspace else portal_secrets.get_smtp_credentials()
             if not workspace and (not sender or not password):
-                raise MailError('Configure Yahoo Mail in Email & Hosting settings before emailing access.')
+                raise MailError('Email setup is pending. Contact your administrator.')
             client=portal_client(hosting_settings(store), PortalClient)
             remote=client.status(c['id'])
             if not remote.get('enabled') or remote.get('key_hash')!=c['key_hash'] or remote.get('revision')!=c['revision']:

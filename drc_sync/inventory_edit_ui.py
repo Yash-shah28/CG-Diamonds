@@ -24,47 +24,6 @@ def _credentials():
     return json.loads(stored) if stored else {}
 
 
-def _lookup_settings(parent):
-    dialog = QDialog(parent)
-    dialog.setWindowTitle('HRD lookup settings')
-    dialog.resize(520, 220)
-    layout = dialog_layout(dialog)
-    form = QFormLayout()
-    layout.addLayout(form)
-    status = QLabel()
-    status.setWordWrap(True)
-    layout.addWidget(status)
-    try:
-        existing = _credentials()
-    except Exception:
-        status.setText('Could not read Windows Credential Manager.')
-        existing = {}
-    key = QLineEdit()
-    key.setEchoMode(QLineEdit.Password)
-    if existing.get('key'):
-        key.setPlaceholderText('API credential saved')
-    form.addRow('HRD API token', key)
-    buttons = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
-    layout.addWidget(buttons)
-
-    def save():
-        try:
-            token = key.text().strip() or existing.get('key', '')
-            if not token:
-                raise ReportLookupError('Enter your HRD API token.')
-            portal_secrets.put_secret(_HRD_CREDENTIAL, json.dumps({'key': token}))
-        except ReportLookupError as error:
-            status.setText(str(error))
-        except Exception:
-            status.setText('Could not save the credential in Windows Credential Manager.')
-        else:
-            dialog.accept()
-
-    buttons.accepted.connect(save)
-    buttons.rejected.connect(dialog.reject)
-    dialog.exec()
-
-
 class _ReportRequest(QThread):
     def __init__(self, number, credentials, parent, workspace=None):
         super().__init__(parent)
@@ -114,10 +73,7 @@ class HrdImportDialog(QDialog):
 
         lookup_row = QHBoxLayout()
         self.lookup_button = QPushButton('Fetch report')
-        self.settings_button = QPushButton('HRD token settings')
-        self.settings_button.setObjectName('quiet')
         lookup_row.addWidget(self.lookup_button)
-        lookup_row.addWidget(self.settings_button)
         lookup_row.addStretch()
         layout.addLayout(lookup_row)
         self.status = QLabel()
@@ -153,8 +109,6 @@ class HrdImportDialog(QDialog):
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
         self.lookup_button.clicked.connect(self.begin_lookup)
-        self.settings_button.clicked.connect(lambda: _lookup_settings(self))
-        self.settings_button.setVisible(not self.workspace)
         if not {'Lab', 'Certificate #'} <= {column.field for column in columns}:
             self.lookup_button.setEnabled(False)
             self.status.setText('This worksheet needs Lab and Report # columns to import an HRD report.')
@@ -165,10 +119,9 @@ class HrdImportDialog(QDialog):
         try:
             number = report_number(self.number.text())
             credentials = {} if self.workspace else _credentials()
-            if self.workspace and 'hrd' not in self.workspace.get('providers', []):
-                raise ReportLookupError('Add the HRD token in Owner workspace.')
-            if not self.workspace and not credentials.get('key'):
-                raise ReportLookupError('Add your HRD API token under HRD token settings first.')
+            ready = 'hrd' in self.workspace.get('providers', []) if self.workspace else credentials.get('key')
+            if not ready:
+                raise ReportLookupError('HRD setup is pending. Contact your administrator.')
         except ReportLookupError as error:
             self.status.setText(str(error))
             return
@@ -179,7 +132,7 @@ class HrdImportDialog(QDialog):
         self.request = _ReportRequest(number, credentials, self, self.workspace)
         self.request.finished.connect(self.finish_lookup)
         self.status.setText('Fetching HRD report…')
-        for widget in (self.number, self.lookup_button, self.settings_button):
+        for widget in (self.number, self.lookup_button):
             widget.setEnabled(False)
         self.request.start()
 
@@ -187,7 +140,6 @@ class HrdImportDialog(QDialog):
     def finish_lookup(self):
         request = self.request
         self.request = None
-        self.settings_button.setEnabled(True)
         if request.error:
             self.status.setText(request.error)
         else:

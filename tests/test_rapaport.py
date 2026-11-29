@@ -191,27 +191,22 @@ def test_rapaport_page_uses_saved_credentials_and_natural_only(natural, tmp_path
 
     app = QApplication.instance() or QApplication([])
     monkeypatch.setattr(Worker, 'start', lambda self: None)
-    saved = {}
-    monkeypatch.setattr('drc_sync.rapaport_ui.portal_secrets.get_secret', lambda slot: saved.get(slot))
-    monkeypatch.setattr('drc_sync.rapaport_ui.portal_secrets.put_secret', lambda slot, value: saved.update({slot: value}))
+    saved = {CREDENTIAL_SLOT: json.dumps(CREDENTIALS)}
+    monkeypatch.setattr('drc_sync.rapaport_ui.portal_secrets.get_secret', saved.get)
     window = Window(tmp_path / 'rapaport.db')
     page = window.rapaport_page
     next(button for button in window.nav_buttons if button.text() == 'Rapaport').click()
     assert window.pages.currentWidget() is page
     window.store.set('profiles', [{**natural, 'kind': 'Lab Grown'}])
     page.refresh_source()
-    page.client_id.setText(CREDENTIALS['client_id'])
-    page.client_secret.setText(CREDENTIALS['client_secret'])
-    assert page.client_secret.echoMode() == QLineEdit.Password
-    page.save_button.click()
-    assert json.loads(saved[CREDENTIAL_SLOT]) == CREDENTIALS
-    assert not page.client_secret.text()
+    assert not page.findChildren(QLineEdit)
     assert not page.upload_button.isEnabled()
     window.store.set('profiles', [natural])
     page.refresh_source()
     assert page.upload_button.isEnabled()
     assert Path(natural['path']).name in page.source.text()
-    page.client_id.setText('different account')
+    page.credentials = {}
+    page.refresh_source()
     assert not page.upload_button.isEnabled()
     assert window.store.get('rapaport-api', {}) == {}
     window.tray.hide()

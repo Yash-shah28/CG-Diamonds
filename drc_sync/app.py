@@ -84,7 +84,11 @@ class Window(QMainWindow):
         self.timer = QTimer(self); self.timer.timeout.connect(self.refresh); self.timer.start(3000)
         self.worker.start(); self.refresh()
         self.backup_worker = BackupWorker(dbpath, self)
+        self._changing_password = False
+        self._session_ending = False
+        self.sign_in_message = ''
         self.backup_worker.restored.connect(self.reload_workspace_backup)
+        self.backup_worker.session_expired.connect(self.require_owner_sign_in)
         self.backup_worker.finished.connect(self.rapaport_page.refresh_source)
         self.backup_timer = QTimer(self)
         self.backup_timer.timeout.connect(self.start_workspace_backup)
@@ -92,7 +96,7 @@ class Window(QMainWindow):
         QTimer.singleShot(0, self, self.start_workspace_backup)
 
     def start_workspace_backup(self):
-        if (self.backup_timer.isActive() and configuration(self.store).get('backup_enabled')
+        if (self.backup_timer.isActive() and configuration(self.store).get('id')
                 and not self.backup_worker.isRunning()):
             self.backup_worker.start()
 
@@ -174,7 +178,7 @@ class Window(QMainWindow):
             self.rebuild_rates()
         if action=='error':self.notify_problem('operation',message)
         else:
-            self.api_setup_status.setText(message);self.update_status(message)
+            self.api_setup_status.setText(message);self.api_setup_status.show();self.update_status(message)
         self.refresh()
     def notify_published(self, company):
         self.update_status(company+' inventory published to API. Website import is not confirmed.')
@@ -243,9 +247,6 @@ class Window(QMainWindow):
         job_id=self.history_ids[row]
         if job_id and job_id>0:self.show_response(job_id)
         else:self.show_detail('History details',self.history_details[row])
-    def connection_settings(self,inventory_kind):
-        from .portal_ui import hosting_settings
-        hosting_settings(self)
     def refresh(self):
         from .dashboard import history_cutoff, history_entries
         from .portal_ui import refresh_companies, format_access_summary
@@ -340,7 +341,7 @@ class Window(QMainWindow):
                     self.dashboard_fetch_info.setText("No client API fetches recorded yet.")
             else:
                 if getattr(self, '_activity_errors', {}):
-                    self.dashboard_fetch_info.setText("Fetch status unavailable. Check Email & Hosting settings; retrying automatically.")
+                    self.dashboard_fetch_info.setText("Fetch status unavailable. Retrying automatically.")
                 elif getattr(self, 'client_ids', []) and not getattr(self, '_activity_checked', set()):
                     self.dashboard_fetch_info.setText("Checking client API fetch activity...")
                 else:
@@ -595,7 +596,40 @@ class Window(QMainWindow):
         self.worker.requestInterruption(); self.worker.wait(2000); self.tray.hide(); QApplication.quit()
         return True
 
-    def sign_out_owner(self):
+    def change_owner_password(self):
+        from .workspace_ui import ChangePasswordDialog
+
+        self._changing_password = True
+        try:
+            dialog = ChangePasswordDialog(self)
+            result = dialog.exec()
+        except Exception:
+            QMessageBox.warning(self, 'Change password', 'Could not open the password form. Sign in and try again.')
+            return
+        finally:
+            self._changing_password = False
+        if dialog.session_expired:
+            self.require_owner_sign_in(dialog.session_token)
+        elif result == QDialog.Accepted:
+            QMessageBox.information(self, 'Change password', 'Your password has been changed.')
+
+    def request_owner_sign_out(self):
+        if not self.sign_out_owner():
+            QMessageBox.information(self, 'Sign out', 'Wait for the current inventory operation to finish.')
+
+    def require_owner_sign_in(self, token):
+        info = configuration(self.store)
+        if (self._session_ending or not info
+                or portal_secrets.get_secret(token_slot(info['origin'])) != token):
+            return
+        if not self._changing_password and self.sign_out_owner(revoke=False):
+            self.sign_in_message = 'Your session ended. Sign in to continue.'
+        else:
+            QTimer.singleShot(1000, self, lambda: self.require_owner_sign_in(token))
+
+    def sign_out_owner(self, *, revoke=True):
+        if self._session_ending:
+            return True
         if self.rapaport_page.busy or not self.worker.publisher_lock.acquire(blocking=False):
             return False
         try:
@@ -606,7 +640,8 @@ class Window(QMainWindow):
             self.worker.requestInterruption()
         finally:
             self.worker.publisher_lock.release()
-        if token:
+        self._session_ending = True
+        if revoke and token:
             Thread(target=end_owner_session, args=(origin, token), daemon=True).start()
         self.tray.hide()
         self.hide()
@@ -625,9 +660,12 @@ def end_owner_session(origin, token):
 
 
 def run_authenticated_desktop(app, instance, dbpath, startup):
+    sign_in_message = ''
     while True:
         store = Store(dbpath)
         login = OwnerSignIn(store)
+        if sign_in_message:
+            login.message(sign_in_message, error=True)
         instance.activated.connect(login.restore_window)
         try:
             authenticated = login.exec() == QDialog.Accepted
@@ -666,6 +704,7 @@ def run_authenticated_desktop(app, instance, dbpath, startup):
             window.deleteLater()
         if exit_code != SIGN_IN_AGAIN:
             return
+        sign_in_message = window.sign_in_message
         startup = False
 
 def main():
