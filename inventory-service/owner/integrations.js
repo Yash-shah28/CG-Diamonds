@@ -109,8 +109,8 @@ async function sendEmail(credentials, payload, buyer, transportFactory) {
   if (guide && !guide.subarray(0, 4).equals(Buffer.from('%PDF'))) throw new ApiError(400, 'Invalid inventory guide');
   await transport.sendMail({
     from: credentials.sender, to: buyer.settings.email,
-    subject: 'Your inventory API access',
-    ...(guide ? { attachments: [{ filename: 'Inventory API Guide.pdf', content: guide, contentType: 'application/pdf' }] } : {}),
+    subject: 'DAX - Inventory API access',
+    ...(guide ? { attachments: [{ filename: 'DAX-API-Guide.pdf', content: guide, contentType: 'application/pdf' }] } : {}),
     text: `Inventory URL: ${feedUrl}\nUse the x-api-key header with this key: ${payload.key}\n`,
   });
   return { sent: true };

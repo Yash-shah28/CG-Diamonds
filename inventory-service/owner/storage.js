@@ -68,8 +68,11 @@ export function privateStorage(env = process.env) {
     },
     async stream(key) { return (await get(key)).Body.transformToWebStream(); },
     async size(key) { return (await client.send(new HeadObjectCommand({ Bucket: bucket, Key: key }))).ContentLength; },
-    async download(key) {
-      return getSignedUrl(client, new GetObjectCommand({ Bucket: bucket, Key: key }), { expiresIn: 120 });
+    async download(key, filename) {
+      return getSignedUrl(client, new GetObjectCommand({
+        Bucket: bucket, Key: key,
+        ...(filename ? { ResponseContentDisposition: `attachment; filename="${filename}"` } : {}),
+      }), { expiresIn: 120 });
     },
   };
 }

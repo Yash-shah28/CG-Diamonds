@@ -163,7 +163,8 @@ async function adminCommand(pool, auth, storage, publicKey, encryptionKey, data)
   if (data.action === 'create-workspace') return createWorkspace(pool, auth, data);
   if (data.action === 'register-release') {
     const manifest = verifyPrivateManifest(data.envelope, publicKey);
-    const stream = await storage.stream(manifest.object_key);
+    const objectKey = manifest.download_key ?? manifest.object_key;
+    const stream = await storage.stream(objectKey);
     const checksum = createHash('sha256');
     let size = 0;
     for await (const chunk of stream) {
@@ -173,7 +174,7 @@ async function adminCommand(pool, auth, storage, publicKey, encryptionKey, data)
     }
     if (size !== manifest.size || checksum.digest('hex') !== manifest.sha256) throw new ApiError(400, 'Private installer does not match');
     const { rowCount } = await pool.query('INSERT INTO owner_releases(version,object_key,envelope) VALUES($1,$2,$3) ON CONFLICT DO NOTHING',
-      [manifest.version, manifest.object_key, data.envelope]);
+      [manifest.version, objectKey, data.envelope]);
     if (!rowCount) throw new ApiError(409, 'An installer is already registered for this version');
     return { version: manifest.version };
   }
@@ -330,7 +331,7 @@ export function workspaceHandler({ pool, auth, storage, encryptionKey, publicKey
         const { rows } = await pool.query('SELECT r.* FROM owner_releases r JOIN owner_release_assignments a USING(version) WHERE a.workspace_id=$1', [workspace.id]);
         const release = rows.filter(row => compareVersions(row.version, current) > 0).sort((a, b) => compareVersions(b.version, a.version))[0];
         if (!release) return new Response(null, { status: 204, headers: { 'Cache-Control': 'private, no-store' } });
-        return out({ envelope: release.envelope, download_url: await storage.download(release.object_key) });
+        return out({ envelope: release.envelope, download_url: await storage.download(release.object_key, `DAXSetup-${release.version}.exe`) });
       }
       if (path === '/owner/buyers' && method === 'PUT') {
         passes(workspace, 'buyer_feeds');

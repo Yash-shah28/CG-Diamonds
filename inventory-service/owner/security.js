@@ -71,6 +71,7 @@ export function verifyPrivateManifest(envelope, publicKey) {
     const value = JSON.parse(payload);
     if (value.schema !== 2 || value.app !== 'chintamani-gems' || value.platform !== 'windows-x64'
         || !validVersion(value.version) || value.object_key !== `private-releases/${value.version}/ChintamaniGemsSetup-${value.version}.exe`
+        || (value.download_key !== undefined && value.download_key !== `private-releases/${value.version}/DAXSetup-${value.version}.exe`)
         || !keyHash(value.sha256) || !Number.isSafeInteger(value.size) || value.size < 1 || value.size > 1024 ** 3
         || typeof (value.notes ?? '') !== 'string' || (value.notes ?? '').length > 4000) throw new Error();
     return value;

@@ -5,7 +5,10 @@ import { basename } from 'node:path';
 import { validVersion } from './security.js';
 
 const [installer, version, notesPath] = process.argv.slice(2);
-if (!validVersion(version) || !installer || basename(installer) !== `ChintamaniGemsSetup-${version}.exe` || !notesPath) {
+const name = installer ? basename(installer) : '';
+const oldName = `ChintamaniGemsSetup-${version}.exe`;
+const daxName = `DAXSetup-${version}.exe`;
+if (!validVersion(version) || ![daxName, oldName].includes(name) || !notesPath) {
   throw new Error('Pass the Windows installer, its version, and a release-notes file');
 }
 if (!process.env.CHINTAMANI_SIGNING_KEY) throw new Error('Set CHINTAMANI_SIGNING_KEY to the offline private key file');
@@ -14,7 +17,9 @@ const checksum = createHash('sha256');
 for await (const chunk of createReadStream(installer)) checksum.update(chunk);
 const body = Buffer.from(JSON.stringify({
   schema: 2, app: 'chintamani-gems', platform: 'windows-x64', version,
-  object_key: `private-releases/${version}/${basename(installer)}`,
+  // Version 2 updaters validate the original object key before following the download URL.
+  object_key: `private-releases/${version}/${oldName}`,
+  ...(name === daxName ? { download_key: `private-releases/${version}/${daxName}` } : {}),
   size: (await stat(installer)).size, sha256: checksum.digest('hex'), notes,
 }));
 const privateKey = createPrivateKey(await readFile(process.env.CHINTAMANI_SIGNING_KEY));
