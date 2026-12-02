@@ -244,11 +244,27 @@ async function buyerApi(request, portable, feedbackOnly = false) {
 
 export function workspaceHandler({ pool, auth, storage, encryptionKey, publicKey, env = process.env, fetcher = fetch, transportFactory }) {
   const legacy = legacyBridge(env, storage, fetcher);
+  const directIds = new Set((env.WORKSPACE_DIRECT_BUYER_IDS || '').split(',').map(id => id.trim()).filter(Boolean));
+  let direct;
+  if (directIds.size) {
+    const origin = new URL(env.WORKSPACE_DIRECT_BUYER_ORIGIN);
+    if (origin.protocol !== 'https:' || origin.origin !== env.WORKSPACE_DIRECT_BUYER_ORIGIN) {
+      throw new Error('Invalid WORKSPACE_DIRECT_BUYER_ORIGIN');
+    }
+    // Keep the direct pilot separate from any partially copied legacy inventory.
+    const scopedStorage = { ready: () => storage.ready() };
+    for (const method of ['json', 'putJson', 'authorize', 'bytes', 'stream', 'removeSnapshot']) {
+      if (storage[method]) {
+        scopedStorage[method] = (path, ...args) => storage[method]('direct-buyers/' + path, ...args);
+      }
+    }
+    direct = legacyBridge({ ...env, LEGACY_PUBLIC_ORIGIN: origin.origin, WORKSPACE_PORTABLE_BUYER_API: 'true' }, scopedStorage, fetcher);
+  }
   const dispatch = integrations({ pool, storage, encryptionKey, fetcher, transportFactory });
   return async function handle(request, remoteIp = 'unknown') {
     try {
       const url = new URL(request.url), path = url.pathname, method = request.method;
-      if (['/api/v1/inventory', '/api/v1/feedback'].includes(path)) return await buyerApi(request, legacy.portable, path.endsWith('/feedback'));
+      if (['/api/v1/inventory', '/api/v1/feedback'].includes(path)) return await buyerApi(request, direct?.portable || legacy.portable, path.endsWith('/feedback'));
       if (['/api/latest', '/api/download'].includes(path) && ['GET', 'HEAD'].includes(method)) {
         if (!legacy.portable) throw new ApiError(503, 'Portable inventory is unavailable');
         const stored = await storage.json('channels/stable.json');
@@ -286,6 +302,7 @@ export function workspaceHandler({ pool, auth, storage, encryptionKey, publicKey
         return out({ active: true });
       }
       const { workspace, user } = await workspaceFor(pool, auth, request.headers, ['/owner/password', '/owner/sign-out'].includes(path));
+      const buyerService = directIds.has(workspace.id) ? direct : legacy;
       if (path === '/owner/sign-out' && method === 'POST') {
         await auth.api.signOut({ headers: request.headers });
         return out({ signed_out: true });
@@ -304,8 +321,9 @@ export function workspaceHandler({ pool, auth, storage, encryptionKey, publicKey
           ? (await pool.query('SELECT id,key_hash,settings FROM owner_buyers WHERE workspace_id=$1 ORDER BY id', [workspace.id])).rows : [];
         return out({ id: workspace.id, name: workspace.name, slug: workspace.slug, features: workspace.features.filter(feature => FEATURES.includes(feature)),
           providers: rows.map(row => row.provider), migrated: Boolean(workspace.migration_id),
-          publishing_enabled: workspace.publishing_enabled, feed_url: legacy.feedUrl, settings: workspace.settings, buyers,
-          backup_enabled: workspace.backup_enabled, legacy_import: workspace.legacy_import, provider_refs: providerRefs });
+          publishing_enabled: workspace.publishing_enabled, feed_url: buyerService.feedUrl, settings: workspace.settings, buyers,
+          backup_enabled: workspace.backup_enabled, legacy_import: workspace.legacy_import, provider_refs: providerRefs,
+          direct_buyer_api: buyerService === direct });
       }
       if (path === '/owner/backup' || /^\/owner\/backup\/(download|prepare|finish|grant)$/.test(path)) {
         return await ownerBackup(request, path, { pool, workspace, storage, encryptionKey,
@@ -337,7 +355,7 @@ export function workspaceHandler({ pool, auth, storage, encryptionKey, publicKey
         passes(workspace, 'buyer_feeds');
         if (!workspace.publishing_enabled) throw new ApiError(409, 'Company publishing has not been activated');
         const data = await input(request);
-        const settings = safeBuyer(data, legacy.feedUrl);
+        const settings = safeBuyer(data, buyerService.feedUrl);
         for (const kind of settings.kinds) passes(workspace, scopeFeature(kind));
         const inserted = await pool.query(`
           INSERT INTO owner_buyers(id,workspace_id,key_hash,settings) VALUES($1,$2,$3,$4)
@@ -353,8 +371,8 @@ export function workspaceHandler({ pool, auth, storage, encryptionKey, publicKey
         if (method === 'GET') return out({ ok: true, mode: 'owner-scoped', enabled: workspace.publishing_enabled });
         const data = await input(request);
         if (data.action === 'auth-audit') {
-          if (legacy.portable) return out({ ok: true, entries: [], next_cursor: null });
-          const page = await legacy.admin(data);
+          if (buyerService.portable) return out({ ok: true, entries: [], next_cursor: null });
+          const page = await buyerService.admin(data);
           const { rows } = await pool.query('SELECT id FROM owner_buyers WHERE workspace_id=$1', [workspace.id]);
           const allowed = new Set(rows.map(row => row.id));
           return out({ ok: true, next_cursor: page.next_cursor,
@@ -370,7 +388,7 @@ export function workspaceHandler({ pool, auth, storage, encryptionKey, publicKey
           }
           for (const kind of data.kinds) passes(workspace, scopeFeature(kind));
         }
-        const result = await legacy.admin(data);
+        const result = await buyerService.admin(data);
         if (data.action === 'commit') {
           await pool.query(`UPDATE owner_buyers SET settings=settings || $3::jsonb WHERE id=$1 AND workspace_id=$2
             AND COALESCE((settings->>'verified_revision')::integer, 0) <= $4`,

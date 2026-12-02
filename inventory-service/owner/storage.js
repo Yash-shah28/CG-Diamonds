@@ -53,6 +53,9 @@ export function privateStorage(env = process.env) {
       }), { expiresIn: 300, signableHeaders: new Set(['content-length', 'content-type', 'if-none-match']) });
     },
     async bytes(key, max) { return (await read(key, max)).body; },
+    async removeSnapshot(key) {
+      await client.send(new DeleteObjectCommand({ Bucket: bucket, Key: key }));
+    },
     async putBackup(key, body) {
       await client.send(new PutObjectCommand({ Bucket: bucket, Key: key, Body: body,
         ContentType: 'application/octet-stream', IfNoneMatch: '*' }));

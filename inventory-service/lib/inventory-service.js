@@ -96,7 +96,13 @@ export function createService(storage,adminHash){
   if(binding&&binding.value.client_id!==m.client_id)throw new ApiError(409,'Key is already assigned');
   if(!binding)await storage.putJson(keyPath(m.key_hash),{client_id:m.client_id});
   const updated={client_id:m.client_id,company_name:m.company_name||c?.company_name||null,revision:m.revision,key_hash:m.key_hash,kinds:m.kinds,enabled:true,snapshot:path,sha256:m.sha256,size:m.size,records:m.records,published_at:new Date().toISOString(),operation:'publish'};
+  if(storage.removeSnapshot && c?.snapshot && c.snapshot===snapshotPath(c))updated.previous_snapshot=c.snapshot;
   await storage.putJson(controlPath(m.client_id),updated,existing?.etag);
+  const obsolete=c?.previous_snapshot;
+  if(storage.removeSnapshot && obsolete?.startsWith('inventory/snapshots/'+m.client_id+'/') &&
+      obsolete!==updated.snapshot && obsolete!==updated.previous_snapshot){
+   try{await storage.removeSnapshot(obsolete);}catch{console.warn('Could not remove superseded inventory snapshot');}
+  }
   return {ok:true,revision:m.revision,records:m.records};
  }
  async function resolveClient(key){

@@ -18,6 +18,8 @@ The owner service is a separate Node service. This rollout leaves the public sta
 | `LEGACY_PUBLIC_ORIGIN` | Exact existing buyer API origin. Defaults to the Chintamani updater origin |
 | `LEGACY_BRIDGE_TOKEN` | Existing publisher credential supplied server to server. Required for verified legacy migration and publishing |
 | `WORKSPACE_PORTABLE_BUYER_API` | Keep unset until the object transfer and portable buyer API are being rehearsed |
+| `WORKSPACE_DIRECT_BUYER_IDS` | Comma-separated workspace UUIDs for the direct publishing pilot |
+| `WORKSPACE_DIRECT_BUYER_ORIGIN` | Exact public HTTPS origin for pilot buyer feeds |
 | `PORT`, `WORKSPACE_BIND` | Defaults to port 8080 on localhost. Put TLS at the reverse proxy |
 | `WORKSPACE_TRUST_PROXY_IP` | Set to true only when direct access is blocked and the trusted proxy overwrites X-Real-IP |
 

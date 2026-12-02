@@ -15,6 +15,23 @@ const key1='cg_read_'+'b'.repeat(43),key2='cg_read_'+'c'.repeat(43);
 const record=(id='A1',kind='NATURAL')=>({StockId:id,'Diamond Type':kind,PricePerCarat:'100'});
 function meta(client_id='a'.repeat(32),revision=1,key=key1,records=[record()]){const raw=Buffer.from(JSON.stringify({diamonds:records}));return {raw,m:{client_id,revision,key_hash:sha256(key),sha256:sha256(raw),size:raw.length,records:records.length,kinds:['Natural']}};}
 async function publish(s,storage,data){storage.snapshot(data.m,data.raw);return s.admin(header,{action:'commit',...data.m});}
+test('portable publishing retains the current and previous verified snapshots', async () => {
+  const storage = new Memory();
+  storage.removeSnapshot = async path => storage.objects.delete(path);
+  const service = createService(storage, sha256(token));
+  const buyer = 'a'.repeat(32);
+  const first = meta(buyer, 1, key1, [record('FIRST')]);
+  const second = meta(buyer, 2, key1, [record('SECOND')]);
+  const third = meta(buyer, 3, key1, [record('THIRD')]);
+  await publish(service, storage, first);
+  await publish(service, storage, second);
+  await publish(service, storage, third);
+  assert.equal(storage.objects.has(snapshotPath(first.m)), false);
+  assert.equal(storage.objects.has(snapshotPath(second.m)), true);
+  assert.equal(storage.objects.has(snapshotPath(third.m)), true);
+  const result = await service.inventory(key1);
+  assert.equal(JSON.parse(await new Response(result.stream).text()).diamonds[0].StockId, 'THIRD');
+});
 test('no admin authorization or incomplete setup fails closed',async()=>{const storage=new Memory();const s=createService(storage,sha256(token));await assert.rejects(()=>s.admin('Bearer wrong',null),{status:401});await assert.rejects(()=>createService(storage,'').admin(header,null),{status:503});});
 test('private publication, company selection and complete response',async()=>{const storage=new Memory(),s=createService(storage,sha256(token));const data=meta();await publish(s,storage,data);const result=await s.inventory(key1);assert.equal(result.records,1);assert.deepEqual(JSON.parse(await new Response(result.stream).text()).diamonds,[record()]);await assert.rejects(()=>s.inventory(key2),{status:401});});
 test('upload authorization cannot activate uncommitted data',async()=>{const storage=new Memory(),s=createService(storage,sha256(token));const data=meta();const r=await s.admin(header,{action:'authorize',...data.m});assert.match(r.upload_url,/https:/);await assert.rejects(()=>s.inventory(key1),{status:401});await assert.rejects(()=>s.admin(header,{action:'commit',...data.m}),{status:503});});
