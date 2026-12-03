@@ -214,16 +214,32 @@ async function adminCommand(pool, auth, storage, publicKey, encryptionKey, data)
 }
 
 async function buyerApi(request, portable, feedbackOnly = false, authorizeBuyer) {
-  if (!portable) throw new ApiError(503, 'Portable inventory has not been activated');
+  const started = Date.now();
   const origin = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
     'Access-Control-Allow-Headers': 'Content-Type, x-api-key, Authorization', 'Cache-Control': 'private, no-store',
     'Access-Control-Expose-Headers': 'X-Inventory-Records, X-Inventory-Snapshot, X-Inventory-Published-At, X-Request-ID',
     'X-Request-ID': randomUUID() };
   const key = request.headers.get('x-api-key') || request.headers.get('authorization')?.match(/^Bearer (\S+)$/)?.[1];
+  const buyerName = name => name?.replace(/(?:cg_read_|cg_admin_|dsk_)[A-Za-z0-9_-]+/g, '[redacted]') ?? null;
+  const logResult = (status, details = {}) => console.log(JSON.stringify({
+    event: feedbackOnly || request.method === 'POST' ? 'buyer_feedback' : 'inventory_fetch',
+    timestamp: new Date().toISOString(), request_id: origin['X-Request-ID'],
+    method: request.method, path: new URL(request.url).pathname, status,
+    duration_ms: Date.now() - started, ...details,
+  }));
   try {
+    if (!portable) throw new ApiError(503, 'Portable inventory has not been activated');
     if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: origin });
-    if (request.method === 'POST') return Response.json(await portable.feedback(key, await input(request, 524288), authorizeBuyer), { headers: origin });
-    if (request.method !== 'GET' || feedbackOnly) return new Response(null, { status: 405, headers: origin });
+    if (request.method === 'POST') {
+      const result = await portable.feedback(key, await input(request, 524288), authorizeBuyer);
+      logResult(200, { buyer_id: result.client_id, buyer_name: buyerName(result.company_name),
+        imported: result.summary.success_count, failed: result.summary.failed_count });
+      return Response.json(result, { headers: origin });
+    }
+    if (request.method !== 'GET' || feedbackOnly) {
+      logResult(405);
+      return new Response(null, { status: 405, headers: origin });
+    }
     const result = await portable.inventory(key, undefined, authorizeBuyer);
     const original = await new Response(result.stream).json();
     const split = Array.isArray(original.diamonds) ? {
@@ -234,11 +250,16 @@ async function buyerApi(request, portable, feedbackOnly = false, authorizeBuyer)
       company_name: result.company_name, naturalCount: split.natural.length, labGrownCount: split.lab_grown.length,
       totalCount: result.records, userAgent: (request.headers.get('user-agent') || '').slice(0, 100),
     }).catch(() => {});
+    logResult(200, { buyer_id: result.client_id, buyer_name: buyerName(result.company_name),
+      natural_count: split.natural.length, lab_grown_count: split.lab_grown.length,
+      total_count: result.records, snapshot_id: result.snapshot_id });
     return Response.json(split, { headers: { ...origin, 'X-Inventory-Records': String(result.records),
       'X-Inventory-Snapshot': result.snapshot_id, 'X-Inventory-Published-At': result.published_at } });
   } catch (error) {
+    const status = error instanceof ApiError ? error.status : 503;
+    logResult(status);
     return Response.json({ ok: false, error: error instanceof ApiError ? error.message : 'Inventory is temporarily unavailable' },
-      { status: error instanceof ApiError ? error.status : 503, headers: origin });
+      { status, headers: origin });
   }
 }
 
