@@ -141,8 +141,9 @@ export function createService(storage,adminHash){
   }
   return record;
  }
- async function inventory(key,meta){
+ async function inventory(key,meta,authorizeBuyer){
   const {client_id,control:c}=await resolveClient(key);
+  if(authorizeBuyer)await authorizeBuyer(client_id,c.key_hash);
   if(!c.snapshot||c.snapshot!==snapshotPath(c))throw new ApiError(503,'No complete inventory is available');
   const stream=await storage.stream(c.snapshot);
   if(meta&&typeof meta==='object'){
@@ -150,8 +151,9 @@ export function createService(storage,adminHash){
   }
   return {stream,records:c.records,client_id,company_name:c.company_name||null,snapshot_id:c.client_id+':'+c.revision,published_at:c.published_at};
  }
- async function feedback(key,body){
+ async function feedback(key,body,authorizeBuyer){
   const {client_id,control:c}=await resolveClient(key);
+  if(authorizeBuyer)await authorizeBuyer(client_id,c.key_hash);
   if(!body||typeof body!=='object'||Array.isArray(body))throw new ApiError(400,'Feedback body must be a JSON object');
 
   let successCount=body.success_count??body.imported??body.success??body.synced;

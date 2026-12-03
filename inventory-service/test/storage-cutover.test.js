@@ -3,6 +3,54 @@ import { Readable } from 'node:stream';
 import { test } from 'node:test';
 import { vercelInventorySource, verifyObjectCopy } from '../owner/copy-storage.js';
 import { privateStorage } from '../owner/storage.js';
+import { workspaceHandler } from '../owner/routes.js';
+import { sha256, snapshotPath } from '../lib/inventory-service.js';
+
+test('direct company URLs enforce the buyer workspace and preserve the old URL', async () => {
+  const prefix = 'direct-buyers/inventory/';
+  const buyer = 'a'.repeat(32);
+  const key = 'cg_read_' + 'b'.repeat(43);
+  const keyHash = sha256(key);
+  const snapshot = { natural: [{ StockId: 'S1' }], lab_grown: [] };
+  const control = { enabled: true, client_id: buyer, key_hash: keyHash, revision: 1,
+    sha256: sha256(JSON.stringify(snapshot)), records: 1, published_at: new Date().toISOString() };
+  control.snapshot = snapshotPath(control);
+  const stored = new Map([
+    [prefix + 'keys/' + keyHash + '.json', { client_id: buyer }],
+    [prefix + 'control/' + buyer + '.json', control],
+  ]);
+  let reads = 0;
+  const handle = workspaceHandler({
+    auth: {},
+    pool: { async query(_sql, [slug, id, hash]) {
+      return { rows: slug === 'acme-gems' && id === buyer && hash === keyHash ? [{ id: 'acme' }] : [] };
+    } },
+    storage: {
+      async json(path) { return stored.has(path) ? { value: stored.get(path) } : null; },
+      async putJson(path, data) { stored.set(path, data); },
+      async stream(path) {
+        assert.equal(path, 'direct-buyers/' + control.snapshot);
+        reads++;
+        return Response.json(snapshot).body;
+      },
+    },
+    env: {
+      LEGACY_BRIDGE_TOKEN: 'fixture-token',
+      WORKSPACE_DIRECT_BUYER_IDS: 'acme,yash',
+      WORKSPACE_DIRECT_BUYER_ORIGIN: 'https://dax.example.test',
+    },
+  });
+  const request = (path, options = {}) => handle(new Request('https://dax.example.test' + path, {
+    headers: { 'x-api-key': key, 'Content-Type': 'application/json' }, ...options,
+  }));
+  assert.equal((await request('/yash/v1/inventory')).status, 401);
+  assert.equal((await request('/yash/v1/feedback', { method: 'POST', body: '{"success_count":1}' })).status, 401);
+  assert.equal(reads, 0);
+  const result = await request('/acme-gems/v1/inventory');
+  assert.equal(result.status, 200);
+  assert.deepEqual(await result.json(), snapshot);
+  assert.equal((await request('/api/v1/inventory')).status, 200);
+});
 
 test('legacy private inventory is copied and verified across all source pages', async () => {
   const fixtures = new Map([

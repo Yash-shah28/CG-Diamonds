@@ -213,7 +213,7 @@ async function adminCommand(pool, auth, storage, publicKey, encryptionKey, data)
   });
 }
 
-async function buyerApi(request, portable, feedbackOnly = false) {
+async function buyerApi(request, portable, feedbackOnly = false, authorizeBuyer) {
   if (!portable) throw new ApiError(503, 'Portable inventory has not been activated');
   const origin = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
     'Access-Control-Allow-Headers': 'Content-Type, x-api-key, Authorization', 'Cache-Control': 'private, no-store',
@@ -222,9 +222,9 @@ async function buyerApi(request, portable, feedbackOnly = false) {
   const key = request.headers.get('x-api-key') || request.headers.get('authorization')?.match(/^Bearer (\S+)$/)?.[1];
   try {
     if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: origin });
-    if (request.method === 'POST') return Response.json(await portable.feedback(key, await input(request, 524288)), { headers: origin });
+    if (request.method === 'POST') return Response.json(await portable.feedback(key, await input(request, 524288), authorizeBuyer), { headers: origin });
     if (request.method !== 'GET' || feedbackOnly) return new Response(null, { status: 405, headers: origin });
-    const result = await portable.inventory(key);
+    const result = await portable.inventory(key, undefined, authorizeBuyer);
     const original = await new Response(result.stream).json();
     const split = Array.isArray(original.diamonds) ? {
       natural: original.diamonds.filter(row => row['Diamond Type'] !== 'LAB_GROWN'),
@@ -260,11 +260,25 @@ export function workspaceHandler({ pool, auth, storage, encryptionKey, publicKey
     }
     direct = legacyBridge({ ...env, LEGACY_PUBLIC_ORIGIN: origin.origin, WORKSPACE_PORTABLE_BUYER_API: 'true' }, scopedStorage, fetcher);
   }
+  const directOrigin = direct && new URL(direct.feedUrl).origin;
   const dispatch = integrations({ pool, storage, encryptionKey, fetcher, transportFactory });
   return async function handle(request, remoteIp = 'unknown') {
     try {
       const url = new URL(request.url), path = url.pathname, method = request.method;
       if (['/api/v1/inventory', '/api/v1/feedback'].includes(path)) return await buyerApi(request, direct?.portable || legacy.portable, path.endsWith('/feedback'));
+      const companyRoute = path.match(/^\/([a-z0-9][a-z0-9-]{1,62})\/v1\/(inventory|feedback)$/);
+      if (companyRoute && direct) {
+        const [, slug, endpoint] = companyRoute;
+        const authorizeBuyer = async (buyer, currentKeyHash) => {
+          const { rows } = await pool.query(
+            `SELECT w.id FROM owner_workspaces w JOIN owner_buyers b ON b.workspace_id=w.id
+             WHERE w.slug=$1 AND w.enabled=true AND b.id=$2 AND b.key_hash=$3`,
+            [slug, buyer, currentKeyHash],
+          );
+          if (!directIds.has(rows[0]?.id)) throw new ApiError(401, 'Unauthorized');
+        };
+        return await buyerApi(request, direct.portable, endpoint === 'feedback', authorizeBuyer);
+      }
       if (['/api/latest', '/api/download'].includes(path) && ['GET', 'HEAD'].includes(method)) {
         if (!legacy.portable) throw new ApiError(503, 'Portable inventory is unavailable');
         const stored = await storage.json('channels/stable.json');
@@ -303,6 +317,8 @@ export function workspaceHandler({ pool, auth, storage, encryptionKey, publicKey
       }
       const { workspace, user } = await workspaceFor(pool, auth, request.headers, ['/owner/password', '/owner/sign-out'].includes(path));
       const buyerService = directIds.has(workspace.id) ? direct : legacy;
+      const buyerFeedUrl = buyerService === direct && workspace.slug !== 'api'
+        ? `${directOrigin}/${workspace.slug}/v1/inventory` : buyerService.feedUrl;
       if (path === '/owner/sign-out' && method === 'POST') {
         await auth.api.signOut({ headers: request.headers });
         return out({ signed_out: true });
@@ -321,7 +337,7 @@ export function workspaceHandler({ pool, auth, storage, encryptionKey, publicKey
           ? (await pool.query('SELECT id,key_hash,settings FROM owner_buyers WHERE workspace_id=$1 ORDER BY id', [workspace.id])).rows : [];
         return out({ id: workspace.id, name: workspace.name, slug: workspace.slug, features: workspace.features.filter(feature => FEATURES.includes(feature)),
           providers: rows.map(row => row.provider), migrated: Boolean(workspace.migration_id),
-          publishing_enabled: workspace.publishing_enabled, feed_url: buyerService.feedUrl, settings: workspace.settings, buyers,
+          publishing_enabled: workspace.publishing_enabled, feed_url: buyerFeedUrl, settings: workspace.settings, buyers,
           backup_enabled: workspace.backup_enabled, legacy_import: workspace.legacy_import, provider_refs: providerRefs,
           direct_buyer_api: buyerService === direct });
       }
@@ -355,7 +371,7 @@ export function workspaceHandler({ pool, auth, storage, encryptionKey, publicKey
         passes(workspace, 'buyer_feeds');
         if (!workspace.publishing_enabled) throw new ApiError(409, 'Company publishing has not been activated');
         const data = await input(request);
-        const settings = safeBuyer(data, buyerService.feedUrl);
+        const settings = safeBuyer(data, buyerFeedUrl);
         for (const kind of settings.kinds) passes(workspace, scopeFeature(kind));
         const inserted = await pool.query(`
           INSERT INTO owner_buyers(id,workspace_id,key_hash,settings) VALUES($1,$2,$3,$4)
