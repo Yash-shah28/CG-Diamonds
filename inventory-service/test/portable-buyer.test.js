@@ -7,6 +7,29 @@ import { snapshotPath } from '../lib/inventory-service.js';
 import { workspaceHandler } from '../owner/routes.js';
 import { hash } from '../owner/security.js';
 
+test('the Chintamani forwarder maps inventory and feedback and preserves the buyer key', async () => {
+  const origin = 'https://dax.diamondpercarat.com';
+  const key = 'fixture-buyer-key';
+  for (const endpoint of ['inventory', 'feedback']) {
+    const method = endpoint === 'feedback' ? 'POST' : 'GET';
+    const body = { success_count: 3 };
+    const response = new Writable({ write(_chunk, _encoding, next) { next(); } });
+    response.setHeader = () => {};
+    response.status = code => { response.statusCode = code; return response; };
+    response.json = () => {};
+    let observed;
+    await forwardLegacyRequest({ method, headers: { 'x-api-key': key }, body }, response,
+      '/api/v1/' + endpoint, { OWNER_BUYER_FORWARD_ORIGIN: origin }, async (url, options) => {
+        observed = { url, options };
+        return Response.json({ ok: true });
+      });
+    assert.equal(response.statusCode, 200);
+    assert.equal(observed.url, origin + '/chintamani-gems/v1/' + endpoint);
+    assert.equal(observed.options.headers.get('x-api-key'), key);
+    if (method === 'POST') assert.deepEqual(JSON.parse(observed.options.body), body);
+  }
+});
+
 test('existing buyer key reads the same snapshot through the portable service and Vercel forwarder', async () => {
   const id = 'b'.repeat(32);
   const key = 'cg_read_' + 'legacy-private-key-fixture'.repeat(2);

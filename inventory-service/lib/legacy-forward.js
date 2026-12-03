@@ -2,6 +2,10 @@ import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 
 const paths = new Set(['/api/v1/inventory', '/api/v1/feedback', '/api/latest', '/api/download']);
+const chintamaniBuyerPaths = new Map([
+  ['/api/v1/inventory', '/chintamani-gems/v1/inventory'],
+  ['/api/v1/feedback', '/chintamani-gems/v1/feedback'],
+]);
 const requestHeaders = ['x-api-key', 'authorization', 'content-type', 'user-agent', 'origin', 'access-control-request-method', 'access-control-request-headers'];
 const exposedHeaders = ['content-type', 'allow', 'cache-control', 'x-content-type-options',
   'access-control-allow-origin', 'access-control-allow-methods', 'access-control-allow-headers', 'access-control-expose-headers',
@@ -25,7 +29,8 @@ export async function forwardLegacyRequest(req, res, path, env = process.env, fe
         return true;
       }
     }
-    const response = await fetcher(origin.origin + path, {
+    const targetPath = origin.hostname === 'dax.diamondpercarat.com' ? chintamaniBuyerPaths.get(path) ?? path : path;
+    const response = await fetcher(origin.origin + targetPath, {
       method: req.method, headers, body, redirect: 'manual', signal: AbortSignal.timeout(55000),
     });
     if (path.startsWith('/api/v1/') && response.status >= 300 && response.status < 400) {
