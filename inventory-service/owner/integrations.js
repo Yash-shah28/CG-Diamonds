@@ -13,11 +13,33 @@ async function upstream(fetcher, url, options, service) {
     throw new ApiError(502, `${service} did not confirm its response`);
   }
   if (!response.ok) {
-    const failure = new ApiError(response.status === 429 ? 429 : 502, `${service} responded with HTTP ${response.status}`);
+    let message = `${service} responded with HTTP ${response.status}`;
+    if (service === 'Rapaport upload' && response.status === 400) {
+      const details = await rapaportRejection(response, options.headers?.Authorization);
+      if (details) message += ` — ${details}`;
+    }
+    const failure = new ApiError(response.status === 429 ? 429 : 502, message);
     failure.definiteRejection = response.status >= 400 && response.status < 500;
     throw failure;
   }
   return response;
+}
+
+async function rapaportRejection(response, authorization) {
+  try {
+    const payload = await response.json();
+    const validation = Array.isArray(payload.errors) ? payload.errors : Object.values(payload.errors ?? {}).flat();
+    const messages = [payload.detail, payload.message, payload.title, ...validation]
+      .map(value => typeof value === 'string' ? value : value?.message)
+      .filter(value => typeof value === 'string' && value.trim());
+    const token = authorization?.replace(/^Bearer\s+/i, '');
+    const summary = [...new Set(messages)].join(' ');
+    return (token ? summary.replaceAll(token, '[redacted]') : summary)
+      .replace(/https?:\/\/[^\s]+/gi, '[link]')
+      .replace(/\s+/g, ' ').trim().slice(0, 600);
+  } catch {
+    return '';
+  }
 }
 
 async function json(response) {
