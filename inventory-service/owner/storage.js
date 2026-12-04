@@ -47,9 +47,10 @@ export function privateStorage(env = process.env) {
         throw error;
       }
     },
-    async authorize(key, size) {
+    async authorize(key, size, { createOnly = true } = {}) {
       return getSignedUrl(client, new PutObjectCommand({
-        Bucket: bucket, Key: key, ContentType: 'application/json', ContentLength: size, IfNoneMatch: '*',
+        Bucket: bucket, Key: key, ContentType: 'application/json', ContentLength: size,
+        ...(createOnly ? { IfNoneMatch: '*' } : {}),
       }), { expiresIn: 300, signableHeaders: new Set(['content-length', 'content-type', 'if-none-match']) });
     },
     async bytes(key, max) { return (await read(key, max)).body; },

@@ -141,7 +141,7 @@ export function integrations({ pool, storage, encryptionKey, fetcher = fetch, tr
     }
     if (provider === 'rapaport' && operation === 'prepare') {
       if (!Number.isSafeInteger(input.size) || input.size < 1 || input.size > MAX_SNAPSHOT) throw new ApiError(400, 'Invalid upload size');
-      return { upload_url: await storage.authorize(`workspace-uploads/${workspace.id}/${requestId}.csv`, input.size) };
+      return { upload_url: await storage.authorize(`workspace-uploads/${workspace.id}/${requestId}.csv`, input.size, { createOnly: false }) };
     }
     if (provider === 'rapaport' && operation === 'status') {
       if (!uuid(input.upload_id)) throw new ApiError(400, 'Invalid upload ID');

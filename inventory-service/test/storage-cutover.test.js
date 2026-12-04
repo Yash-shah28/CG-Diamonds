@@ -103,4 +103,6 @@ test('a portable snapshot upload grant signs its create-only precondition', asyn
   const grant = new URL(await storage.authorize('inventory/snapshot.json', 24));
   assert.equal(grant.searchParams.get('X-Amz-Expires'), '300');
   assert(grant.searchParams.get('X-Amz-SignedHeaders').split(';').includes('if-none-match'));
+  const stagingGrant = new URL(await storage.authorize('workspace-uploads/test.csv', 24, { createOnly: false }));
+  assert.deepEqual(stagingGrant.searchParams.get('X-Amz-SignedHeaders').split(';'), ['content-length', 'content-type', 'host']);
 });
