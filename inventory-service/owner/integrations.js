@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import nodemailer from 'nodemailer';
 import { ApiError, MAX_SNAPSHOT } from '../lib/inventory-service.js';
 import { credentialsFor, hash, unseal, uuid, validEmail } from './security.js';
@@ -61,13 +62,20 @@ async function rapaportHeaders(fetcher, credentials) {
 async function rapaportUpload(fetcher, headers, csv, replaceAll) {
   const filename = 'Natural-Inventory.csv';
   if (csv.length <= 5_000_000) {
-    const form = new FormData();
-    form.set('File', new Blob([csv], { type: 'text/csv' }), filename);
-    form.set('DiamondFileFormat', 'Rapnet');
-    form.set('ReplaceAll', String(replaceAll));
-    form.set('FirstRowHeaders', 'true');
-    form.set('SendEmail', 'false');
-    return json(await upstream(fetcher, RAPAPORT_LOTS, { method: 'POST', headers, body: form }, 'Rapaport upload'));
+    const boundary = 'DAX-' + randomUUID();
+    const fields = { DiamondFileFormat: 'Rapnet', ReplaceAll: String(replaceAll), FirstRowHeaders: 'true', SendEmail: 'false' };
+    const parts = [
+      Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="File"; filename="${filename}"\r\nContent-Type: text/csv\r\n\r\n`),
+      csv,
+      Buffer.from('\r\n'),
+      ...Object.entries(fields).map(([name, value]) =>
+        Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="${name}"\r\n\r\n${value}\r\n`)),
+      Buffer.from(`--${boundary}--\r\n`),
+    ];
+    const uploadHeaders = { ...headers, 'Content-Type': `multipart/form-data; boundary=${boundary}` };
+    return json(await upstream(fetcher, RAPAPORT_LOTS, {
+      method: 'POST', headers: uploadHeaders, body: Buffer.concat(parts),
+    }, 'Rapaport upload'));
   }
   const endpoint = RAPAPORT_LOTS + '/multipart';
   const contentHeaders = { ...headers, 'Content-Type': 'application/json' };

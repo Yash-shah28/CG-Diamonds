@@ -63,8 +63,14 @@ test('provider jobs use workspace vault entries and deduplicate successful submi
         }
         assert.deepEqual(body.eTags, { 1: 'fixture-tag' });
       } else {
-        assert.equal(await options.body.get('File').text(), bytes.toString());
-        uploadModes.push(options.body.get('ReplaceAll'));
+        const boundary = options.headers['Content-Type'].split('boundary=')[1];
+        assert(options.body.toString().endsWith(`--${boundary}--\r\n`));
+        const form = await new Response(options.body, { headers: options.headers }).formData();
+        const file = form.get('File');
+        assert.equal(file.name, 'Natural-Inventory.csv');
+        assert.equal(file.type, 'text/csv');
+        assert.equal(await file.text(), bytes.toString());
+        uploadModes.push(form.get('ReplaceAll'));
       }
       return Response.json({ uploadId });
     },
